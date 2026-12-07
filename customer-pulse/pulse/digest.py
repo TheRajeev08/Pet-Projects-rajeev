@@ -169,7 +169,7 @@ def build_digest(model, cfg, status=None, today=None):
     else:
         raise ValueError("Digest exceeds MAX_BODY_BYTES even with all item rows omitted")
     displayed = {r["id"] for r in high[:limit] + changes[:limit]}
-    deferred = {e["id"] for e in model["events"] if e["id"] not in displayed and e["priority"] != "Info"
+    deferred = {e["id"] for e in events if e["id"] not in displayed and e["priority"] != "Info"
                 and (e.get("scope") or e.get("family") == "ghas" and e.get("measure") != "contracted")}
     meta = {
         "send_blocked": bool(blockers), "blockers": blockers,
