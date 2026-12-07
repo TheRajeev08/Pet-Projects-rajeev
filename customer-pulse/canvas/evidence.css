@@ -1,0 +1,36 @@
+.evidence-badge { display: block; font-size: 11px; font-weight: 400; line-height: 1.5; color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; }
+.evidence-badge a { text-decoration: underline; }
+.evidence-warning { color: var(--caution, #9a6700); }
+.evidence-fields, .brief-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px 20px; margin: 12px 0; }
+.evidence-fields div, .brief-facts div { min-width: 0; }
+.evidence-fields dt, .brief-facts dt { color: var(--muted); font-size: 12px; }
+.evidence-fields dd, .brief-facts dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.brief-facts dd { font-weight: 600; }
+.evidence-records { padding-left: 20px; }
+.evidence-records > li { padding: 8px 0; border-top: 1px solid var(--line); }
+.evidence-row { border-top: 1px solid var(--line); padding: 12px 0; }
+.evidence-row h4 { margin: 0 0 8px; }
+.source-contract, .brief-section, .seller-brief { min-width: 0; }
+.seller-brief > header { margin: 16px 0; }
+.seller-brief > header h1 { font-size: 24px; }
+.seller-brief .brief-section { margin: 16px 0; }
+.brief-details { margin: 8px 0; padding: 8px 0; border-top: 1px solid var(--line); }
+.brief-details summary { font-weight: 500; cursor: pointer; }
+.brief-section h3 { font-size: 14px; margin-bottom: 4px; }
+.brief-section p, .brief-section li { overflow-wrap: anywhere; }
+.brief-products td { white-space: normal; }
+.chart-affordance, .seller-panel .chart-affordance { display: block; color: var(--muted); font-size: 11px; margin: 4px 0; white-space: normal; overflow-wrap: anywhere; }
+svg a { cursor: pointer; } svg a:hover circle, svg a:focus circle { stroke: var(--accent); stroke-width: 3; }
+tr[data-row-href] { cursor: pointer; } tr[data-row-href]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kpi-value > a, .workspace-metrics dd > a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.metric-strip .metric { min-width: 0; }
+@media (max-width: 600px) {
+    .embedded .table-wrap { overflow-x: auto; max-width: 100%; }
+    .brief-facts { grid-template-columns: 1fr 1fr; gap: 12px; }
+    .brief-products thead { display: none; }
+    .brief-products, .brief-products tbody, .brief-products tr, .brief-products th, .brief-products td { display: block; width: auto; }
+    .brief-products td { padding: 6px 12px; }
+    .brief-products td::before { content: attr(data-label) ": "; color: var(--muted); }
+    .evidence-fields { grid-template-columns: 1fr; }
+    .source-contract { overflow-wrap: anywhere; }
+}

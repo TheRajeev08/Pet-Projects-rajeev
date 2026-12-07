@@ -16,7 +16,10 @@ export const SOURCE_STATES = {
     ok: "Current",
     stale: "Stale",
     suspect: "Partial load held back",
-    failed: "Not refreshed today",
+    failed: "Collection failed",
+    planned: "Planned, unexecuted",
+    attempted: "Attempted, awaiting result",
+    skipped: "Skipped",
     missing: "No data",
     not_connected: "Not connected",
     no_rows: "No rows (not zero)",
@@ -291,11 +294,18 @@ export function clipQuery(text) {
 }
 
 /** Canvas location: "#/<view>[/account/<id>][?q=<search>]". */
-export function hashFor({ view = "overview", subview = null, account = null, query = "" } = {}) {
+export const FILTER_KEYS = ["feed", "aid", "date", "product", "field", "copilotFilter", "recommendationFilter", "sellerRank", "showClosed",
+    "signal.priority", "signal.source", "signal.status"];
+const allowedFilter = key => FILTER_KEYS.includes(key) || /^(seller|sort|kind|desk)\.[a-zA-Z0-9_-]+$/.test(key);
+export function hashFor({ view = "overview", subview = null, account = null, query = "", filters = {} } = {}) {
     const tab = VIEWS.includes(view) ? view : "overview";
     const search = clipQuery(query);
     const sections = tab === "copilot" ? COPILOT_VIEWS : tab === "account360" ? ACCOUNT_VIEWS : [];
-    return `#/${tab}${sections.includes(subview) ? `/${subview}` : ""}${account ? `/account/${encodeURIComponent(account)}` : ""}${search ? `?q=${encodeURIComponent(search)}` : ""}`;
+    const params = new URLSearchParams(search ? { q: search } : {});
+    for (const [key, value] of Object.entries(filters).sort(([a], [b]) => a.localeCompare(b))) {
+        if (allowedFilter(key) && value !== "" && value != null) params.set(key, clipQuery(String(value)));
+    }
+    return `#/${tab}${sections.includes(subview) ? `/${subview}` : ""}${account ? `/account/${encodeURIComponent(account)}` : ""}${params.size ? `?${params}` : ""}`;
 }
 
 /** Inverse of hashFor. Unknown views fall back to the overview, and malformed parts are dropped. */
@@ -323,7 +333,9 @@ export function parseHash(hash) {
             query = "";
         }
     }
-    return { view, account, query, ...(subview ? { subview } : {}) };
+    const filters = Object.fromEntries([...new URLSearchParams(mark < 0 ? "" : raw.slice(mark + 1))]
+        .filter(([key]) => allowedFilter(key)).map(([key, value]) => [key, clipQuery(value)]));
+    return { view, account, query, ...(subview ? { subview } : {}), ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
 const copilotMetrics = ["licenses", "business", "enterprise", "assigned", "active28", "engaged28"];

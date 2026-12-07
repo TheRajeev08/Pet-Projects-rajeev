@@ -11,8 +11,8 @@ import re
 import secrets
 from urllib.parse import quote
 
-from . import collect, paths, sources
-from .seller_queries import FEEDS, LABELS, render
+from . import collect, paths, sources, registry, ledger
+from .seller_queries import FEEDS, LABELS, SLAS, render
 from .util import atomic_write_json, decode_dynamic, iso_now, num, read_json
 
 STATES = {"ok", "no_rows", "not_connected", "not_authorized", "failed", "partial", "stale"}
@@ -60,8 +60,9 @@ def coverage(feed, entry, today):
     observed = entry.get("as_of")
     collected = entry.get("collected_at", "")[:10] or None
     # Monthly facts legitimately describe a closed month. Collection freshness is separate.
-    limit = 45 if feed in ("invoices", "model_cost", "selfserve", "mrr") else 7
-    reference = collected if feed in ("invoices", "model_cost", "tech_stack") else observed or collected
+    contract = registry.get("seller." + feed)
+    limit = SLAS[feed]
+    reference = collected if contract.get("freshness_basis") == "collection" else observed or collected
     if state in ("ok", "no_rows") and reference and (dt.date.fromisoformat(today) - dt.date.fromisoformat(reference)).days > limit:
         state = "stale"
     reason = entry.get("reason")
@@ -72,6 +73,7 @@ def coverage(feed, entry, today):
         if FEEDS.get(feed, (None,))[0] == "gainsight":
             reason += " Activity may be recorded on another CO-covered hierarchy account."
     return {"source": source_name(feed), "state": state, "as_of": observed, "collected_at": collected,
+            "sla_days": limit, "last_good": observed or collected,
             "reason": reason, "rows": len(entry.get("rows") or []), "readiness": "Internal feed",
             **({"coverage": entry["coverage"]} if "coverage" in entry else {})}
 
@@ -209,6 +211,9 @@ def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False,
               "accounts": ids, "tasks": tasks, "skipped": skipped, "rotation": rotation,
               "note": "Read-only. Prefer Salesforce CLI for contacts. Run exact arguments, then seller-collect. No email bodies. No customer-admin reports."}
     atomic_write_json(plan_path(group), result, indent=2)
+    ledger.start(result, sorted({"seller." + t["feed"] for t in tasks}))
+    for skip in skipped:
+        ledger.record(result, ["seller." + skip["feed"]], "skipped", reason=skip["reason"])
     return result
 
 
@@ -414,9 +419,16 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
     statuses = statuses or {}
     if any(key not in tasks or val not in STATES - {"ok", "no_rows"} for key, val in statuses.items()):
         raise ValueError("Status must reference a planned task and a failure/coverage state")
-    results = results if results is not None else collect.tool_results(
-        collect.iter_events(collect.events_path(session), collect._parse_ts(planned["started_at"])))
+    attempts = {}
+    if results is None:
+        events = list(collect.iter_events(collect.events_path(session), collect._parse_ts(planned["started_at"])))
+        for tool, args, state in collect.call_attempts(events):
+            for key, task in tasks.items():
+                if tool.endswith(task["tool"]) and args == task["args"]:
+                    attempts[key] = state
+        results = collect.tool_results(events)
     found, errors = {}, {}
+    errors.update({key: "Tool execution failed; previous rows retained" for key, state in attempts.items() if state == "failed"})
     for timestamp, tool, args, result in results:
         if collect._parse_ts(timestamp) is None or collect._parse_ts(timestamp) < collect._parse_ts(planned["started_at"]):
             continue
@@ -448,9 +460,12 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
         previous = doc["accounts"].setdefault(aid, {}).get(feed) or {}
         missing = [key for key in keys if key not in found or key in statuses or key in errors]
         if missing:
-            state = next((statuses[key] for key in missing if key in statuses), "failed")
+            state = next((statuses[key] for key in missing if key in statuses),
+                         "failed" if any(key in errors for key in missing) else
+                         "attempted" if any(key in attempts for key in missing) else "planned")
             reason = next((errors[key] for key in missing if key in errors), "Collection incomplete; previous rows retained with their original date.")
-            doc["accounts"][aid][feed] = {**previous, "state": state, "reason": reason, "attempted_at": iso_now()}
+            doc["accounts"][aid][feed] = {**previous, "state": state, "reason": reason,
+                                         **({"attempted_at": iso_now()} if state != "planned" else {})}
             continue
         rows = [r for key in keys for r in found[key][aid]["rows"]]
         if feed not in FEEDS:
@@ -463,6 +478,16 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
         feeds = doc["accounts"].setdefault(skipped["account_id"], {})
         feeds[skipped["feed"]] = {**feeds.get(skipped["feed"], {}), "state": "partial", "reason": skipped["reason"]}
     atomic_write_json(store_path(), doc)
+    for feed in {t["feed"] for t in tasks.values()}:
+        keys = [key for key, t in tasks.items() if t["feed"] == feed]
+        complete = all(key in found and key not in statuses and key not in errors for key in keys)
+        failed = any(key in statuses or key in errors for key in keys)
+        entries = [doc["accounts"].get(aid, {}).get(feed, {}) for aid in planned["accounts"]]
+        ledger.record(planned, ["seller." + feed], "collected" if complete else "failed" if failed else
+                      "attempted" if any(key in attempts for key in keys) else "planned",
+                      as_of=max((e.get("as_of") or "" for e in entries), default="") or None,
+                      rows=sum(len(e.get("rows", [])) for e in entries) if complete else None,
+                      reason=None if complete else "Some planned tasks have not returned usable results")
     return {"tasks": len(tasks), "collected": len(found), "missing": len(tasks) - len(found), "errors": errors,
             "coverage_states": {state: sum(1 for a in doc["accounts"].values() for e in a.values() if e.get("state") == state) for state in STATES}}
 

@@ -322,11 +322,11 @@ class StatusTest(unittest.TestCase):
         self.assertEqual({f["state"] for f in feeds.values()}, {"ok"})
         self.assertEqual(status.overall(list(feeds.values())), "ok")
 
-    def test_failed_and_missing(self):
+    def test_unexecuted_is_not_failure(self):
         src = self.src(raw_date="2026-10-25")
         del src["files"]["p05"]
         feeds = self.by_feed(src)
-        self.assertEqual(feeds["contracts"]["state"], "failed")
+        self.assertEqual(feeds["contracts"]["state"], "skipped")
         self.assertEqual(feeds["ghas"]["state"], "missing")
         self.assertEqual(status.overall(list(feeds.values())), "missing")
         self.assertEqual(status.overall(list(feeds.values()), build_error="boom"), "failed")
@@ -343,7 +343,7 @@ class StatusTest(unittest.TestCase):
         meta = [(d, 1000, 1.0) for d in fx.days("2026-10-10", "2026-10-15")]
         feeds = self.by_feed(self.src(meta=meta))
         self.assertEqual(feeds["contracts"]["state"], "stale")
-        self.assertIn("collected today; latest usable data is", feeds["contracts"]["messages"][0])
+        self.assertIn("latest usable data is", feeds["contracts"]["messages"][0])
         self.assertEqual(feeds["copilot_seats"]["state"], "ok")
 
     def test_attributes_without_dated_c360_rows_are_not_ok(self):
@@ -356,12 +356,12 @@ class StatusTest(unittest.TestCase):
                 self.assertIsNone(feeds["attributes"]["as_of"])
                 self.assertEqual(status.overall(list(feeds.values())), "suspect")
 
-    def test_missing_attribute_dates_preserve_collection_failure(self):
+    def test_missing_attribute_dates_preserve_unexecuted_state(self):
         src = self.src(raw_date="2026-10-25")
         src["attrs"] = {}
         feed = self.by_feed(src)["attributes"]
-        self.assertEqual(feed["state"], "failed")
-        self.assertIn("not collected today", feed["messages"][0])
+        self.assertEqual(feed["state"], "skipped")
+        self.assertIn("not collected in this run", feed["messages"][0])
         self.assertIn("no dated C360 attributes", feed["messages"][1])
 
     def test_stale_message_allows_newer_held_data(self):

@@ -11,6 +11,7 @@ import { renderRecommendations } from "../recommendations.mjs";
 import { chartPaths } from "../chart-paths.mjs";
 import { featureUsagePanel } from "./feature-usage.mjs";
 import { codeImpactAccountHtml, codeImpactEnterpriseHtml, codeImpactPortfolioHtml, impactPayload } from "./code-impact.mjs";
+import { decorateEvidence, evidenceRowEvent } from "../source-status.mjs";
 
 const app = document.querySelector("#app");
 const embedded = new URLSearchParams(location.search).get("embed") === "1";
@@ -1264,6 +1265,14 @@ function render() {
                 state.view === "impact" ? renderImpact() :
                     state.view === "changes" ? renderChanges() :
                         state.view === "notes" ? renderNotes() : renderDesk();
+    decorateEvidence(app, state.model, state.view === "impact" ? "impact" : "copilot-detail", state.selectedId);
+    for (const link of app.querySelectorAll('a[href^="#/data"]')) {
+        link.setAttribute("href", "/" + link.getAttribute("href"));
+        link.setAttribute("target", "_top");
+    }
+    const filterParams = new URLSearchParams(Object.entries({ ...state.filters, changeSeverity: state.changeSeverity,
+        changeKind: state.changeKind, changeQ: state.changeQ, impactQ: state.impactQ, page: state.page }).map(([k, v]) => [k, String(v).slice(0, 80)]));
+    history.replaceState(null, "", location.hash.split("?")[0] + "?" + filterParams);
     if (focus) {
         const input = app.querySelector(`[data-search="${focus.type}"]`);
         if (input) {
@@ -1390,7 +1399,8 @@ const VIEWS = ["desk", "accounts", "trends", "impact", "changes", "notes"];
 
 function notifyParentRoute() {
     if (!embedded || state.view === "impact") return;
-    parent.postMessage({ type: "pulse:route", view: state.view, account: state.selectedId }, location.origin);
+    parent.postMessage({ type: "pulse:route", view: state.view, account: state.selectedId,
+        filters: Object.fromEntries(new URLSearchParams(location.hash.split("?")[1] || "")) }, location.origin);
 }
 
 if (embedded) {
@@ -1492,10 +1502,13 @@ document.addEventListener("keydown", event => {
         document.querySelector("#account-search")?.focus();
     }
 });
+document.addEventListener("click", evidenceRowEvent);
+document.addEventListener("keydown", evidenceRowEvent);
 
 window.addEventListener("popstate", () => {
-    const account = location.hash.match(/^#\/account\/(.+)$/);
-    const enterprise = location.hash.match(/^#\/enterprise\/(.+)$/);
+    restoreUrlFilters();
+    const account = location.hash.split("?")[0].match(/^#\/account\/(.+)$/);
+    const enterprise = location.hash.split("?")[0].match(/^#\/enterprise\/(.+)$/);
     state.selectedId = null;
     state.selectedSlug = null;
     if (account && state.model?.accounts.some(a => a.id === decodeURIComponent(account[1]))) {
@@ -1504,13 +1517,20 @@ window.addEventListener("popstate", () => {
         state.selectedSlug = decodeURIComponent(enterprise[1]);
         state.view = "impact";
     } else {
-        state.view = VIEWS.find(view => location.hash === `#/${view}`) || "desk";
+        state.view = VIEWS.find(view => location.hash.split("?")[0] === `#/${view}`) || "desk";
     }
     render();
 });
 
-const initialAccount = location.hash.match(/^#\/account\/(.+)$/);
-const initialEnterprise = location.hash.match(/^#\/enterprise\/(.+)$/);
+function restoreUrlFilters() {
+    const params = new URLSearchParams(location.hash.split("?")[1] || "");
+    for (const key of Object.keys(state.filters)) if (params.has(key)) state.filters[key] = key === "ascending" ? params.get(key) === "true" : params.get(key).slice(0, 80);
+    for (const key of ["changeSeverity", "changeKind", "changeQ", "impactQ"]) if (params.has(key)) state[key] = params.get(key).slice(0, 80);
+    state.page = Math.max(0, Math.min(10000, Number(params.get("page")) || 0));
+}
+restoreUrlFilters();
+const initialAccount = location.hash.split("?")[0].match(/^#\/account\/(.+)$/);
+const initialEnterprise = location.hash.split("?")[0].match(/^#\/enterprise\/(.+)$/);
 if (initialAccount) {
     try {
         state.selectedId = decodeURIComponent(initialAccount[1]);
@@ -1523,7 +1543,7 @@ if (initialAccount) {
     try { state.selectedSlug = decodeURIComponent(initialEnterprise[1]); state.view = "impact"; }
     catch { state.selectedSlug = null; }
 } else {
-    state.view = VIEWS.find(view => location.hash === `#/${view}`) || "desk";
+    state.view = VIEWS.find(view => location.hash.split("?")[0] === `#/${view}`) || "desk";
 }
 await Promise.all([loadModel(), updateStatus()]);
 const events = new EventSource("./events");

@@ -1,6 +1,7 @@
 // Customer Pulse canvas client: hash routing, rendering through views.mjs, live updates and local action state.
 import { COPILOT_VIEWS, accountIndex, clipQuery, hashFor, isClosed, parseHash, SIGNAL_PRIORITIES, SIGNAL_SOURCES, validateModel } from "./model.mjs";
 import { VIEW_LABELS, embedProblem, esc, renderDrawer, renderNav, renderNotices, renderTopbar, renderUnavailable, renderView } from "./views.mjs";
+import { decorateEvidence, evidenceRowEvent } from "./source-status.mjs";
 
 const els = {
     shell: document.getElementById("app"),
@@ -51,6 +52,9 @@ const state = {
     recommendationFilter: "open",
     sellerRank: "arr",
     sellerOptions: {},
+    filters: {},
+    brief: null, briefLoading: false, briefError: null,
+    evidence: null, evidenceLoading: false, evidenceError: null,
     menuOpen: false,
     listOrigin: null,
     pending: new Set(),
@@ -161,6 +165,9 @@ function uiState() {
         recommendationFilter: state.recommendationFilter,
         sellerRank: state.sellerRank,
         sellerOptions: state.sellerOptions,
+        filters: state.filters,
+        brief: state.brief, briefLoading: state.briefLoading, briefError: state.briefError,
+        evidence: state.evidence, evidenceLoading: state.evidenceLoading, evidenceError: state.evidenceError,
         menuOpen: state.menuOpen,
         returnHash: state.listOrigin?.hash || "#/account360",
         refresh: state.refresh,
@@ -183,6 +190,10 @@ function render() {
     else if (state.loadError) setHTML(els.main, renderUnavailable(state.loadError));
     els.main.setAttribute("aria-busy", String(!state.model && !state.loadError));
     renderDrawerHost(ui);
+    if (state.model) {
+        decorateEvidence(els.main, state.model, state.view, state.account);
+        decorateEvidence(els.drawer, state.model, "account360", state.account);
+    }
     renderToast();
     updateTitle();
     restoreFocus(before);
@@ -381,17 +392,43 @@ function setHistory(hash, mode, data = null) {
     }
 }
 
+function saveFilters() {
+    const filters = { ...state.filters, copilotFilter: state.copilotFilter, recommendationFilter: state.recommendationFilter,
+        sellerRank: state.sellerRank, showClosed: String(state.showClosed) };
+    for (const [k, v] of Object.entries(state.signalFilters)) filters[`signal.${k}`] = v;
+    for (const [k, v] of Object.entries(state.sellerOptions)) filters[`seller.${k}`] = String(v);
+    for (const [k, v] of Object.entries(state.sort)) filters[`sort.${k}`] = `${v.key}:${v.dir}`;
+    for (const [k, v] of Object.entries(state.kind)) filters[`kind.${k}`] = v;
+    state.filters = filters;
+    setHistory(hashFor({ ...state, filters }), "replace", history.state);
+}
+
+function restoreFilters(filters = {}) {
+    state.filters = filters;
+    state.copilotFilter = filters.copilotFilter || "all";
+    state.recommendationFilter = filters.recommendationFilter || "open";
+    state.sellerRank = filters.sellerRank || "arr";
+    state.showClosed = filters.showClosed === "true";
+    state.signalFilters = Object.fromEntries(["priority", "source", "status"].map(k => [k, filters[`signal.${k}`] || (k === "status" ? "open" : "all")]));
+    state.sellerOptions = Object.fromEntries(Object.entries(filters).filter(([k]) => k.startsWith("seller."))
+        .map(([k, v]) => [k.slice(7), v === "true" ? true : v === "false" ? false : v]));
+    state.sort = Object.fromEntries(Object.entries(filters).filter(([k]) => k.startsWith("sort.")).map(([k, v]) => {
+        const [key, dir] = v.split(":"); return [k.slice(5), { key, dir: dir === "-1" ? -1 : 1 }];
+    }));
+    state.kind = Object.fromEntries(Object.entries(filters).filter(([k]) => k.startsWith("kind.")).map(([k, v]) => [k.slice(5), v]));
+}
+
 function apply(next) {
     const viewChanged = next.view !== state.view;
     const accountChanged = next.account !== state.account || next.subview !== state.subview;
     const menuWasOpen = state.menuOpen;
     if ((state.view === "top50" || (state.view === "account360" && !state.account)) && next.account && next.view === "account360") {
-        state.listOrigin = { view: state.view, hash: hashFor({ view: state.view, account: null, query: state.query }),
+        state.listOrigin = { view: state.view, hash: hashFor({ ...state, account: null }),
             query: state.query, scroll: window.scrollY, focus: describe(document.activeElement) };
     }
     const returning = state.account && !next.account && next.view === state.listOrigin?.view;
     if (returning) {
-        next = { ...next, query: state.listOrigin.query };
+        next = { ...parseHash(state.listOrigin.hash), query: state.listOrigin.query };
         setHistory(state.listOrigin.hash, "replace");
     }
     if (viewChanged) state.embedFailure = null;
@@ -401,10 +438,12 @@ function apply(next) {
     state.copilotAccount = null;
     state.account = next.account;
     state.query = next.query;
+    restoreFilters(next.filters);
     state.menuOpen = false;
     setMenuInert(false);
     if (viewChanged) window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     render();
+    loadDetailViews();
     if (returning) {
         window.scrollTo({ top: state.listOrigin.scroll, behavior: "instant" });
         focusFrom(state.listOrigin.focus);
@@ -426,14 +465,14 @@ function route() {
 function openAccount(id, trigger) {
     if (!id) return;
     if (!drawerOpen) opener = describe(trigger);
-    const next = { view: state.view, subview: state.subview, account: id, query: state.query };
+    const next = { view: state.view, subview: state.subview, account: id, query: state.query, filters: state.filters };
     setHistory(hashFor(next), state.account ? "replace" : "push", { drawer: true });
     apply(next);
 }
 
 function closeDrawer() {
     if (!state.account || closingTimer) return;
-    const next = { view: state.view, subview: state.subview, account: null, query: state.query };
+    const next = { view: state.view, subview: state.subview, account: null, query: state.query, filters: state.filters };
     if (history.state?.drawer) {
         // Return to the entry the drawer was opened from; fall back if the host swallows the navigation.
         closingTimer = setTimeout(() => {
@@ -469,8 +508,9 @@ function onSearch(input) {
     const query = clipQuery(input.value);
     if (query === state.query) return;
     state.query = query;
-    setHistory(hashFor({ view: state.view, subview: state.subview, account: state.account, query }), "replace", history.state);
+    setHistory(hashFor({ ...state, query }), "replace", history.state);
     if (!state.model || !swapSearchRegion(input)) render();
+    else decorateEvidence(els.main, state.model, state.view, state.account);
 }
 
 // Data ----------------------------------------------------------------------------------------------
@@ -514,6 +554,7 @@ async function fetchModel({ toast = null, attempt = 0 } = {}) {
         state.error = null;
         state.loading = false;
         render();
+        await loadDetailViews(true);
         await loadCopilotLicenses();
         if (toast) showToast(toast);
     } catch (error) {
@@ -526,6 +567,37 @@ async function fetchModel({ toast = null, attempt = 0 } = {}) {
         else state.loadError = { code: error.code || "unknown", message: error.message };
         state.loading = false;
         render();
+    }
+}
+
+let briefKey = null, evidenceKey = null;
+async function loadDetailViews(force = false) {
+    if (!state.model) return;
+    const id = state.view === "account360" ? state.account : null;
+    if (id && (force || briefKey !== id)) {
+        briefKey = id;
+        state.brief = null; state.briefLoading = true; state.briefError = null;
+        render();
+        try {
+            const payload = await request(`/api/account-brief?account=${encodeURIComponent(id)}`);
+            if (briefKey === id && state.account === id) state.brief = payload;
+        } catch (error) {
+            if (briefKey === id) state.briefError = `Cannot load the complete brief. ${error.message}`;
+        } finally { if (briefKey === id) { state.briefLoading = false; render(); } }
+    }
+    const feed = state.view === "data" ? state.filters.feed : null;
+    const selected = Object.fromEntries(["date", "product", "field"].filter(k => state.filters[k]).map(k => [k, state.filters[k]]));
+    const key = feed ? `${feed}|${state.filters.aid || ""}|${JSON.stringify(selected)}` : null;
+    if (key && (force || evidenceKey !== key)) {
+        evidenceKey = key;
+        state.evidence = null; state.evidenceLoading = true; state.evidenceError = null;
+        render();
+        try {
+            const payload = await request(`/api/evidence?${new URLSearchParams({ feed, ...selected, ...(state.filters.aid ? { account: state.filters.aid } : {}) })}`);
+            if (evidenceKey === key) state.evidence = payload;
+        } catch (error) {
+            if (evidenceKey === key) state.evidenceError = `Cannot load source evidence. ${error.message}`;
+        } finally { if (evidenceKey === key) { state.evidenceLoading = false; render(); } }
     }
 }
 
@@ -691,6 +763,7 @@ function sortBy(button) {
     const current = header?.getAttribute("aria-sort");
     const dir = current ? (current === "ascending" ? -1 : 1) : header?.classList.contains("num") && key !== "renewal" ? -1 : 1;
     state.sort[button.getAttribute("data-table")] = { key, dir };
+    saveFilters();
     render();
 }
 
@@ -746,6 +819,7 @@ document.addEventListener("click", event => {
             state.kind[filter.slice(5)] = value;
             render();
         }
+        saveFilters();
     } else if (target.hasAttribute("data-more")) {
         toggleMore(target);
     } else if (target.hasAttribute("data-sort")) {
@@ -756,6 +830,8 @@ document.addEventListener("click", event => {
         hideToast();
     }
 });
+document.addEventListener("click", evidenceRowEvent);
+document.addEventListener("keydown", evidenceRowEvent);
 
 document.addEventListener("change", event => {
     const input = event.target;
@@ -768,10 +844,12 @@ document.addEventListener("change", event => {
     }
     if (input instanceof HTMLSelectElement && input.matches("[data-seller-option]")) {
         state.sellerOptions[input.dataset.sellerOption] = input.value;
+        saveFilters();
         render();
     }
     if (input instanceof HTMLInputElement && input.matches("[data-seller-column]")) {
         state.sellerOptions[input.dataset.sellerColumn] = input.checked;
+        saveFilters();
         render();
         const picker = els.main.querySelector(".column-picker");
         if (picker) {
@@ -784,11 +862,13 @@ document.addEventListener("change", event => {
         const options = { priority: ["all", ...SIGNAL_PRIORITIES], source: ["all", ...Object.keys(SIGNAL_SOURCES)], status: ["open", "done", "dismissed", "all"] };
         if (options[key]?.includes(input.value)) {
             state.signalFilters[key] = input.value;
+            saveFilters();
             render();
         }
     }
     if (input instanceof HTMLInputElement && input.matches('[data-toggle="closed"]')) {
         state.showClosed = input.checked;
+        saveFilters();
         render();
     }
 });
@@ -797,6 +877,7 @@ document.addEventListener("input", event => {
     if (event.target instanceof HTMLInputElement && event.target.matches("[data-search]")) onSearch(event.target);
     if (event.target instanceof HTMLInputElement && event.target.matches("[data-seller-search]")) {
         state.sellerOptions[event.target.dataset.sellerSearch] = clipQuery(event.target.value);
+        saveFilters();
         render();
     }
 });
@@ -900,7 +981,10 @@ window.addEventListener("message", event => {
         state.embedSrc = frame.getAttribute("src");
         state.subview = event.data.view;
         state.account = typeof event.data.account === "string" ? event.data.account : null;
-        setHistory(hashFor({ view: "copilot", subview: state.subview, account: state.account, query: state.query }), "replace");
+        if (event.data.filters && typeof event.data.filters === "object") {
+            for (const [k, v] of Object.entries(event.data.filters)) if (/^[A-Za-z0-9_]+$/.test(k) && typeof v === "string") state.filters[`desk.${k}`] = clipQuery(v);
+        }
+        setHistory(hashFor({ ...state, view: "copilot" }), "replace");
         render();
     }
 });
