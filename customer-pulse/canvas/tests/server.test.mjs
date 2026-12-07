@@ -199,6 +199,18 @@ describe("canvas server", () => {
         assert.equal(result.json.rows[0].flags.source_mismatch, true);
         assert.equal(result.json.rows[0].licenses, 0);
         assert.ok(result.raw.length < 5000);
+        const regional = [{ tenant: "regional-key", slug: "synthetic-tenant", stamp: "region-a",
+            week: "2030-01-05", users: 2, aiu: 12.5, gross: 0, billable: null }];
+        dashboard.sources = { "07": { rows: 1 }, "23": { rows: 1 } };
+        dashboard.asof = { "07": "2030-01-04", "23": "2030-01-05" };
+        Object.assign(dashboard.accounts[0], { aiu: [20], ubb_users: [1], proxima_weekly: regional });
+        writeJson(path.join(cpHome, "model.json"), dashboard);
+        const pulse = (await get()).json.accountMetrics.readings["t-1"];
+        assert.deepEqual(pulse.proximaWeekly, regional);
+        assert.deepEqual(pulse.aiu, [20]);
+        const embedded = (await request(ctx.server, "GET", "/copilot/api/model")).json.model.accounts[0];
+        assert.deepEqual(embedded.proxima_weekly, regional);
+        assert.deepEqual(embedded.ubb_users, [1]);
         assert.equal(fs.existsSync(ctx.paths.actioned), false);
         fs.writeFileSync(path.join(cpHome, "model.json"), "{invalid");
         const invalid = await get();

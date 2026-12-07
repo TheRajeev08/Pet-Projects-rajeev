@@ -28,7 +28,7 @@ Config, data and output live in `~/CopilotConsumptionDashboard/`, outside the re
    ```bash
    python3 refresh.py render
    ```
-   This prints one block per file in `queries/` (22 today), like `=== 07 · query_kusto · database=rev_source ===`, followed by the query text. If it reports missing config, stop and tell the user to create `~/CopilotConsumptionDashboard/config.json` from `config.example.json`.
+   This prints one block per numbered file in `queries/` (01–23), like `=== 07 · query_kusto · database=rev_source ===`, followed by the query text. If it reports missing config, stop and tell the user to create `~/CopilotConsumptionDashboard/config.json` from `config.example.json`.
 
    Queries 19–21 read `rev_source_dependencies` (19) and `service_sales_analytics` (20, 21). Their columns were taken from the upstream table definitions, not from `getschema`. Before the first collection, run `<table> | getschema` once for each table named in their header comments. If a column is missing or renamed, report the query as blocked and repair it in code. Don't edit the printed text during a refresh.
 
@@ -87,6 +87,11 @@ Config, data and output live in `~/CopilotConsumptionDashboard/`, outside the re
    is an extraction/data-integrity failure, not zero usage; do not remove the guards or shorten
    the model list to make a build succeed. Blank model names remain unattributed allocation.
    Missing q18 stays unknown; carried q18 retains its original collection time and source cutoff.
+   Recollect q13–15 and q18–21 after upgrading: legacy raw files without the
+   stamp-scoped identity contract are not reused. Only verified GitHub.com slugs
+   from q13 are eligible for enterprise Impact/settings calls. A numeric enterprise
+   ID alone does not distinguish regions; never substitute a name match or reroute
+   an ambiguous record to another namespace.
    The panels label source cutoffs older than three days as stale, independently of build time.
 
    Queries **19–22** feed the code review, coding agent and AI-units-by-feature panels (the warehouse tables behind the Copilot AIU, CCR and CCA reports):
@@ -94,6 +99,14 @@ Config, data and output live in `~/CopilotConsumptionDashboard/`, outside the re
    - **q20** gives monthly CCA adoption and the latest EPI by complexity per enterprise or organization owner.
    - **q21** gives the latest CCA expansion opportunity and new-logo readiness.
    - **q22** gives weekly AI units and gross usage value by feature per account.
+
+   **q23** reads `rev_source.proxima_enterprise_account_weekly_ubb_summary_fact`
+   by its Salesforce mapping; the regional dimension joins on its supplied
+   stamp-qualified surrogate, never a numeric owner ID. Account details show up
+   to 13 reporting weeks per tenant. The fact is weekly (documented latency:
+   168 hours), not a current licensing snapshot. Report q23 quarantine warnings:
+   ambiguous/incomplete tenant series are withheld without blocking other sources.
+   A missing q23 may be carried with its original date or remain unknown.
 
    Rates are recomputed from summed counts, never averaged across owners. CCR rows that can't be reconciled to one enterprise are withheld and counted. Each source keeps its own collection state (collected, no rows, carried with its original date, or missing), and a missing source is unknown, not zero. The panels don't link to Power BI and don't claim the outcomes are caused by Copilot.
 

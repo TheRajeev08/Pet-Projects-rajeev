@@ -62,8 +62,13 @@ export function impactPayload(model) {
     const ids = ["10", "14", ...Object.keys(IMPACT_SOURCES)];
     const enterprises = Array.isArray(model.enterprises) ? model.enterprises : [];
     const bySlug = new Map(enterprises.map(e => [e.slug, e]));
-    const slugById = new Map(enterprises.filter(e => e.enterprise_id != null).map(e => [String(e.enterprise_id), e.slug]));
-    const owner = o => ({ ...o, slug: o.enterprise ? slugById.get(String(o.owner_id)) ?? null : null });
+    const owner = o => {
+        const matches = o.enterprise && o.sf_id && o.owner_id != null ? enterprises.filter(e =>
+            e.namespace === "enterprise" && e.stamp === "dotcom" && String(e.enterprise_id) === String(o.owner_id)
+            && e.match?.confidence === "confirmed" && e.match?.source === "warehouse" && e.match.candidates?.length === 1
+            && e.match.candidates[0].id === o.sf_id) : [];
+        return { ...o, slug: matches.length === 1 ? matches[0].slug : null };
+    };
     const accounts = {};
     for (const a of model.accounts || []) {
         if (a.ccr == null && a.cca == null && a.aiu_by_feature == null) continue;

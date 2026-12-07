@@ -238,7 +238,8 @@ class QueryTests(unittest.TestCase):
             folder = os.path.join(data, "raw", "2030-03-01")
             os.makedirs(folder)
             with open(os.path.join(folder, "20.json"), "w") as f:
-                json.dump({"collected_from": "2030-03-01T00:00:00Z", "result": {"records": [{"owner_id": "x"}]}}, f)
+                json.dump({"collected_from": "2030-03-01T00:00:00Z", "identity_contract": "stamp-scoped-v1",
+                           "result": {"records": [{"owner_id": "x"}]}}, f)
             raw, meta = {}, {}
             with patch.object(builder, "DATA", data):
                 self.assertEqual(builder.carry_forward(DAY, raw, meta), {"20": "2030-03-01"})

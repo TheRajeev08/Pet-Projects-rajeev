@@ -1,0 +1,9 @@
+// C360's entity_id alone is not a globally unique enterprise identity.
+let snap = toscalar(database("c360").entity_all | where entity_type == "Enterprise Account" and measurement_date > ago(14d) | summarize max(measurement_date));
+let regional = database("rev_source").proxima_enterprise_account_dim
+    | distinct eid=tostring(billable_owner_enterprise_account_id), slug=tolower(name);
+let owned_dotcom = materialize(database("c360").entity_all
+    | where entity_type == "Enterprise Account" and measurement_date == snap and sales_owner == "{{OWNER_NAME}}"
+    | extend eid=tostring(entity_id), slug=tolower(entity_name)
+    | join kind=inner (database("rev_source").enterprise_account_dim | distinct eid=tostring(enterprise_account_id), slug=tolower(name)) on eid, slug
+    | join kind=leftanti regional on eid, slug);

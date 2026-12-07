@@ -162,9 +162,12 @@ def build_digest(model, cfg, status=None, today=None):
             break
     else:
         raise ValueError("Digest exceeds MAX_BODY_BYTES even with all item rows omitted")
+    displayed = {r["id"] for r in high[:limit] + changes[:limit]}
+    deferred = {e["id"] for e in model["events"] if e["id"] not in displayed and e["priority"] != "Info"
+                and (e.get("scope") or e.get("family") == "ghas" and e.get("measure") != "contracted")}
     meta = {
         "date": date, "subject": subject, "to": to, "generated_at": iso_now(), "model_generated_at": model.get("generated_at"),
-        "ids": sorted({e["id"] for e in model["events"]} | {a["id"] for a in model["actions"]}
+        "ids": sorted(({e["id"] for e in model["events"]} - deferred) | {a["id"] for a in model["actions"]}
                       | {s["id"] for s in signals[:limit]} | {s["id"] for s in fyi_items}),
         "counts": {"high": len(high) + signal_high, "changes": len(changes), "actions": len(actions),
                    "signals": len(signals), "fyi": fyi, "issues": len(issues)},

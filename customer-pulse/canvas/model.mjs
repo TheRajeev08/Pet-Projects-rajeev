@@ -356,7 +356,7 @@ function weeklyAiUnits(owned, dashboard, cutoff) {
 
 function accountCopilotMetrics(accounts, dashboard, model) {
     if (!model) return null;
-    const sources = Object.fromEntries(["02", "03", "06", "07", "08", "11", "13", "15"].map(id =>
+    const sources = Object.fromEntries(["02", "03", "06", "07", "08", "11", "13", "15", "23"].map(id =>
         [id, { ...impactSourceState(model, id), cutoff: model.asof?.[id] ?? null, collected: model.sources?.[id]?.collected_from ?? null }]));
     const reported = id => ["collected", "stale"].includes(sources[id].state);
     const enterprises = new Map();
@@ -395,6 +395,8 @@ function accountCopilotMetrics(accounts, dashboard, model) {
             health: reported("06") ? a.health_cat ?? null : null,
             aiu: reported("07") ? (a.aiu || []).slice(0, 13).map(numberOrNull) : [],
             gross: reported("07") ? (a.gross || []).slice(0, 13).map(numberOrNull) : [],
+            proximaWeekly: reported("23") ? a.proxima_weekly : null,
+            proximaWarning: a.proxima_weekly_warning,
             surfaces: [...surfaces].map(([name, rows]) => ({ name, aiu: completeSum(rows, "aiu28"), gross: completeSum(rows, "l28") })),
             models: reported("11") ? (a.models || []).map(r => ({ name: r.model || "Unattributed", gross: r.l28 > 0 ? numberOrNull(r.l28) : null })) : [],
             enterprises: enterprises.get(id) || [],

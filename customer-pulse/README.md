@@ -49,6 +49,16 @@ the optional collection stage in [REFRESH.md](REFRESH.md) is approved.
 | Revenue Salesforce tools / Contact SOQL | Account-linked issues, Gong participants, notes, partners and child accounts. Account 360 POCs are Salesforce Contacts, including contacts without email. Current issue status is not a historical status-transition log. |
 | WorkIQ Outlook | Read-only email headers/threads over 180 days, searched per current (fresh, successfully collected) Salesforce Contact email. Only those verified contacts are stored as correspondents; other recipients are discarded. No bodies, drafts or sends. Capped/paginated results are rejected, not reported as complete. Outlook calendar is not read: the connector cannot scope calendar reads to attendees at source, so meetings come only from account-scoped Gong calls. Meetings without Gong recording are therefore not shown. |
 | Enterprise budgets | Activity collects explicit enterprise/proxima namespace and slug via `get_salesforce_account`; the subsequent budgets group uses those mappings. Missing scope, omitted results or unrecognized responses are No data, not a guessed lookup. Per-user budgets are excluded. The API supplies no currency, so raw decimal amounts are labeled with unknown currency rather than inferred USD. |
+| Regional licensing | Account 360 → Products shows daily Revenue licensing observations per verified Proxima tenant and stamp: GHE seats purchased/consumed, metered Code Security, Secret Protection and Code Quality committers, Copilot Business/Enterprise seats, and maximum committers (not purchased seats). Missing products are unknown. Counts are not added to Salesforce-account telemetry. |
+
+The digest distinguishes “first observed” (previous count unknown) from adoption
+after an observed zero. Regional licensing changes use exact counts. Salesforce
+account telemetry alerts separately on aggregate GHAS, Code Security and Secret
+Protection active committers, and Code Quality active committers and active repos.
+A one-count move can qualify on a small account: nonzero-to-nonzero changes
+must meet the configured percentage. Omitted eligible security/licensing rows
+are not marked emailed. Account 360 → Copilot shows q23 regional billing weeks
+alongside, never added to, the q07 account trend.
 | Tech stack | Separately approved reads of linked SE issues (open and closed), their comments and nonprivate account-scoped Gong calls. Dated quotes distinguish reported use from evaluation, plans, history and mentions; proofs of concept are not a source. |
 
 Account entitlement has not been established by the mere existence of a source.

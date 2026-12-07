@@ -21,6 +21,7 @@ export const SOURCE_NAMES = Object.freeze({
     "20": "Coding agent adoption & EPI (CCA)",
     "21": "Coding agent opportunity scores",
     "22": "AI units by feature, weekly",
+    "23": "Proxima enterprise Copilot billing, weekly",
 });
 
 /** Sources added after the original 18; an older model that predates them lists them in neither sources nor missing_sources. */

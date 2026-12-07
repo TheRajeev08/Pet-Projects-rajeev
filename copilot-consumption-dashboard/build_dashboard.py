@@ -18,6 +18,7 @@ import re
 import sys
 
 from paths import ROOT, dashboard_path, data_dir
+from refresh import scope_verified
 import recommendations
 
 DATA = data_dir()
@@ -588,20 +589,26 @@ def build_enterprises(rows13, rows14, rows15, payloads, accounts, rows18=(), sou
         # The warehouse mapping is authoritative; name matching is only a labelled fallback.
         sf_id = (extra.get("sf_id") or "").strip()
         linked = owned_by_id.get(sf_id)
-        if linked:
+        if extra.get("account_mismatch"):
+            match = {"confidence": "none", "source": "warehouse mismatch", "candidates": [],
+                     "reason": "Conflicting Salesforce IDs in enterprise adoption sources; adoption withheld."}
+            extra, sf_id = {}, ""
+        elif linked:
             match = {"confidence": "confirmed", "source": "warehouse",
                      "candidates": [{"id": linked["id"], "name": linked["name"],
                                      "consuming": linked["consuming"]}]}
+        elif sf_id:
+            match = {"confidence": "none", "source": "warehouse", "candidates": [], "unowned_sf_id": sf_id}
         else:
             match = {**suggest_account(slug, accounts), "source": "name",
                      "unowned_sf_id": sf_id or None}
         eid = str(row.get("enterprise_id") or "").strip()
         ccr_row = (ccr or {}).get(eid)
-        if ccr_row and ccr_row.get("sf_ids") and sf_id and sf_id not in ccr_row["sf_ids"]:
+        if ccr_row and ccr_row.get("sf_ids") and sf_id and ccr_row["sf_ids"] != [sf_id]:
             ccr_row = {"status": "withheld", "enterprise_id": eid,
                        "reason": "The CCR source links this enterprise to a different Salesforce account"}
         out.append({
-            "slug": slug, "enterprise_id": row.get("enterprise_id"),
+            "slug": slug, "enterprise_id": row.get("enterprise_id"), "namespace": "enterprise", "stamp": "dotcom",
             "plan": row.get("plan") or None, "segment": row.get("segment") or None,
             "region": row.get("region") or None, "industry": row.get("industry") or None,
             "deployment": row.get("deployment") or None,
@@ -612,7 +619,7 @@ def build_enterprises(rows13, rows14, rows15, payloads, accounts, rows18=(), sou
             "integrations": sorted(usage.get(slug, []), key=lambda r: -r["l28"]),
             "model_usage": model_usage.get(str(row.get("enterprise_id") or "")),
             "ccr": ccr_row if ccr is not None else None,
-            "cca": cca_by_enterprise.get(eid) if cca is not None else None,
+            "cca": cca_by_enterprise.get(eid) if sf_id and (cca_by_enterprise.get(eid) or {}).get("sf_id") == sf_id else None,
             "settings": build_settings(settings_payload) if settings_payload and "result" in settings_payload else None,
             "adoption": {k: extra.get(k) for k in (
                 "licensed", "ubb_users", "adoption_rate", "adoption_band", "wow_ubb_users",
@@ -640,9 +647,12 @@ def load_raw(day):
             continue
         with open(path) as f:
             payload = json.load(f)
+        if not scope_verified(qid, payload):
+            print(f"WARNING: q{qid} predates stamp-scoped attribution; withheld until recollection.", file=sys.stderr)
+            continue
         res = payload["result"]
         rows = res.get("records") if "records" in res else res.get("rows", [])
-        raw[qid] = [{k: dec(v) for k, v in r.items()} for r in rows]
+        raw[qid] = rows if qid == "23" else [{k: dec(v) for k, v in r.items()} for r in rows]
         meta[qid] = {"rows": len(rows), "collected_from": payload.get("collected_from")}
         if len(rows) >= 1000:
             print(f"WARNING: query {qid} returned {len(rows)} rows — Kusto 1000-row cap may have truncated results.", file=sys.stderr)
@@ -655,7 +665,7 @@ def load_raw(day):
 ENTERPRISE_QUERIES = ("13", "14", "15", "18")
 # CCR (19), CCA (20, 21) and feature AIU (22) describe completed months or 13-week windows; a run that
 # skipped them reuses the last result and reports it under stale_sources.
-SLOW_QUERIES = ENTERPRISE_QUERIES + ("16", "17", "19", "20", "21", "22")
+SLOW_QUERIES = ENTERPRISE_QUERIES + ("16", "17", "19", "20", "21", "22", "23")
 
 
 def carry_forward(day, raw, meta):
@@ -673,9 +683,11 @@ def carry_forward(day, raw, meta):
                     payload = json.load(f)
             except (OSError, json.JSONDecodeError):
                 continue
+            if not scope_verified(qid, payload):
+                continue
             res = payload["result"]
             rows = res.get("records") if "records" in res else res.get("rows", [])
-            raw[qid] = [{k: dec(v) for k, v in r.items()} for r in rows]
+            raw[qid] = rows if qid == "23" else [{k: dec(v) for k, v in r.items()} for r in rows]
             meta[qid] = {"rows": len(rows), "collected_from": payload.get("collected_from"),
                          "carried_from": d}
             carried[qid] = d
@@ -719,6 +731,47 @@ def arr_series(row, dates):
                     "seats": g["cb"] + g["ce"] + g["cs"], "cb": g["cb"], "ce": g["ce"]})
     return out
 
+def proxima_weeks(rows):
+    """q23 returns one bag per stamp-qualified surrogate. Quarantine conflicting bags on both sides."""
+    grouped, out, gaps = {}, {}, {}
+    for r in rows:
+        if not isinstance(r, dict):
+            gaps[""] = "q23: Invalid regional row without an account; withheld."
+            continue
+        tenant = r.get("tenant")
+        grouped.setdefault(tenant if isinstance(tenant, str) else None, []).append(r)
+    for tenant, bags in grouped.items():
+        r = bags[0]
+        aid, slug, stamp = (r.get(k) for k in ("id", "slug", "stamp"))
+        try:
+            points = dec(r.get("points"))
+            if (len(bags) != 1 or not all(isinstance(v, str) and v.strip() == v and v for v in (tenant, aid, slug, stamp))
+                    or stamp.lower() in ("dotcom", "github.com", "proxima")):
+                raise ValueError("Missing or conflicting regional tenant/account identity")
+            if (not isinstance(points, list) or not 1 <= len(points) <= WEEKS
+                    or type(r.get("row_count")) is not int or r["row_count"] != len(points)):
+                raise ValueError("Incomplete regional weekly series")
+            weekly = {}
+            for point in points:
+                week = point.get("week") if isinstance(point, dict) else None
+                if not isinstance(week, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", week) or week in weekly:
+                    raise ValueError("Duplicate or invalid regional reporting week")
+                dt.date.fromisoformat(week)
+                values = {k: num(point.get(k)) for k in ("licensed", "users", "aiu", "gross", "billable")}
+                if any(point.get(k) is not None and v is None for k, v in values.items()):
+                    raise ValueError("Invalid regional weekly count or amount")
+                if any(v is not None and (v < 0 or not v.is_integer()) for v in (values["licensed"], values["users"])):
+                    raise ValueError("Invalid regional weekly user count")
+                weekly[week] = {"tenant": tenant, "slug": slug, "stamp": stamp, "week": week, **values}
+            out.setdefault(aid, []).extend(weekly.values())
+        except (ValueError, OverflowError) as exc:
+            for bag in bags:
+                gaps[bag["id"] if isinstance(bag.get("id"), str) else ""] = f"q23: {exc}; affected tenant withheld."
+    for points in out.values():
+        points.sort(key=lambda p: (p["week"], p["tenant"]), reverse=True)
+    return out, gaps
+
+
 def build(day, raw, meta):
     sf = {r["Id"]: r for r in raw.get("01", [])}
     snap = {r["id"]: r for r in raw.get("02", [])}
@@ -743,6 +796,11 @@ def build(day, raw, meta):
     if raw.get("02"):
         asof["02"] = (raw["02"][0].get("measurement_date") or "")[:10]
 
+    regional, regional_gaps = proxima_weeks(raw.get("23", []))
+    if regional:
+        asof["23"] = max(p["week"] for points in regional.values() for p in points)
+    if regional_gaps:
+        print("WARNING: q23 regional coverage is incomplete; ambiguous or malformed tenants withheld.", file=sys.stderr)
     accounts = []
     for aid, s in sf.items():
         c = snap.get(aid, {})
@@ -763,6 +821,8 @@ def build(day, raw, meta):
             "open_renewal_arr": num(c.get("open_renewal_license_arr")), "open_pipeline_net": num(c.get("open_pipeline_license_net")),
             "mover": c.get("mover") or None,
             "sf_url_id": aid,
+            "proxima_weekly": regional.get(aid, []) if "23" in raw else None,
+            "proxima_weekly_warning": regional_gaps.get(aid),
         }
         # active users
         add_forecast_whitespace(a, by["16"].get(aid, {}), by["17"].get(aid, {}))
@@ -1293,7 +1353,7 @@ def main():
 
     day, raw, meta = load_raw(args.date)
     carried = carry_forward(day, raw, meta)
-    missing = [f"{q:02d}" for q in range(1, 23) if f"{q:02d}" not in raw]
+    missing = [f"{q:02d}" for q in range(1, 24) if f"{q:02d}" not in raw]
     if "01" in missing:
         sys.exit("Query 01 (owned accounts) is required.")
     model = build(day, raw, meta)

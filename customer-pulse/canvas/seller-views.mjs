@@ -31,7 +31,7 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
     const accountLink = a => `<a class="link" data-focus-key="account360:${esc(a.id)}" href="#/account360/summary/account/${encodeURIComponent(a.id)}">${esc(a.name || a.id)}</a>`;
     const header = (title, note) => `<section class="page-head"><div><h1>${esc(title)}</h1><p class="lede">${esc(note)}</p></div></section>`;
     const states = { ok: "Has data", no_rows: "No rows (not zero)", missing: "No data", stale: "Stale",
-        not_connected: "Not connected", not_authorized: "Not authorized", failed: "Collection failed", partial: "Partial" };
+        not_connected: "Not connected", not_authorized: "Not authorized", not_applicable: "Not applicable", failed: "Collection failed", partial: "Partial" };
     function source(account, feed) {
         const info = feedOf(account, feed);
         const state = feed === "contacts" && info.state === "no_rows" ? "No contacts returned" : states[info.state] || "No data";
@@ -398,13 +398,23 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
             policies.length ? `${policies.map(([name, policy]) => `${esc(name)}: ${esc(ENABLEMENT_LABELS[policy] || "Unknown")}`).join("<br>")}<br>Collected ${asOf(e.settingsDate)}` : unavailable];
         }), "Not available: no confirmed warehouse-linked enterprise with mapping coverage."),
         `<p class="seller-source">Shown per enterprise, never added across slugs. Mapping: ${origin("13")} / ${origin("15")}.</p>`);
-        return summary + usage + mix + enterprise + codeImpact(a, ui, true);
+        const regional = panel("Proxima weekly Copilot usage", simpleTable(
+            ["Week ending", "Tenant", "Stamp", "Licensed users", "UBB users", "AI units", "Gross USD", "Billable USD"],
+            (reading.proximaWeekly || []).map(p => [date(p.week), text(p.slug), text(p.stamp), integer(p.licensed),
+                integer(p.users), exact(p.aiu), exact(p.gross), exact(p.billable)]), "No regional observations available."),
+            `<p class="seller-source">${origin("23")} · Weekly usage attributed by the fact to Salesforce account ${text(a.id)}. Not added to q07; not invoice billing. ${esc(reading.proximaWarning || "")}</p>`);
+        return summary + usage + regional + mix + enterprise + codeImpact(a, ui, true);
     }
     function account360(model, ui) {
         const a = model.accounts.find(a => a.id === ui.account);
         if (!a) return top50(model, ui, true);
         const tab = ACCOUNT_TABS.includes(ui.subview) ? ui.subview : "summary";
-        const content = tab === "commercial" ? commercial(a, model) : tab === "products" ? accountTrend(a, model, ui) + productTable(a, model) + codeImpact(a, ui) + disclosure("Invoice quantities, runners & model costs", consumptionDetails(a, model))
+        const content = tab === "commercial" ? commercial(a, model) : tab === "products" ? accountTrend(a, model, ui) + productTable(a, model)
+            + recordPanel(a, "proxima_licensing", [["Tenant", "slug"], ["Stamp", "stamp"], ["Observed", "observed_at", date],
+                ["GHE purchased", "ghe_purchased"], ["GHE consumed", "ghe_consumed"], ["Code Security", "code_security"],
+                ["Secret Protection", "secret_protection"], ["Code Quality", "code_quality"], ["Copilot Business", "copilot_business"],
+                ["Copilot Enterprise", "copilot_enterprise"], ["Maximum committers", "maximum_committers"]])
+            + codeImpact(a, ui) + disclosure("Invoice quantities, runners & model costs", consumptionDetails(a, model))
             : tab === "copilot" ? accountCopilot(a, model, ui, true) : tab === "security" ? security(a) : tab === "success" ? success(a) : tab === "activity" ? activity(a, model, ui)
                 : tab === "contacts" ? contacts(a, ui) : tab === "stack" ? stack(a)
                     : accountCopilot(a, model, ui) + `<div class="workspace-columns">${accountTrend(a, model, ui)}${whyNow(a, model)}</div>`

@@ -3,11 +3,8 @@
 // The *_by_billable_owner values repeat on every organization row, so they are deduplicated per enterprise-month with max() and never summed.
 // Series arrays are flattened by make_list, so lead_labels is joined with "|" to keep a fixed column count.
 // "variants" counts distinct enterprise-level count tuples per month and "lead_conflict" flags disagreeing lead-time rows; the builder flags either.
-let owned = materialize(
-    database("c360").entity_all
-    | where entity_type == "Enterprise Account" and measurement_date > ago(14d) and sales_owner == "{{OWNER_NAME}}"
-    | summarize arg_max(measurement_date, entity_name) by entity_id
-    | project eid = tolong(entity_id), slug = entity_name);
+{{OWNED_DOTCOM}}
+let owned = owned_dotcom | where eid !in (regional | project eid) | distinct eid=tolong(entity_id), slug=entity_name;
 let since = startofmonth(now(), -12);
 let adoptionRaw = materialize(
     copilot_prs_with_ccr_monthly_metrics

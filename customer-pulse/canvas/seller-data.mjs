@@ -11,6 +11,7 @@ export const FEED_LABELS = {
     success: "Success plans", timeline: "Gainsight timeline", contacts: "Salesforce contacts", issues: "Account-linked issues",
     gong: "Gong calls", notes: "Account notes", partners: "Partners", hierarchy: "Child accounts",
     github_accounts: "Enterprise mapping", budgets: "Enterprise budgets", emails: "Outlook email metadata", tech_stack: "Tech stack",
+    proxima_licensing: "Proxima licensing snapshots",
 };
 export const moneyTypes = ["ARR", "Billed", "Usage est.", "Model est.", "MRR", "Booked", "Budget", "Services est."];
 export const knownSum = values => {

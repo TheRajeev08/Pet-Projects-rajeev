@@ -404,6 +404,7 @@ const D = /*__DATA__*/null;
   (function notes() {
     const src = D.sources || {}, asof = D.asof || {};
     const NAMES = { "01": "Salesforce ownership", "02": "Account and billing", "03": "Active users", "04": "IDE acceptance", "05": "Engagement and retention", "06": "Copilot health and seats", "07": "UBB usage and pools", "08": "Integrations", "09": "Contracted seats", "10": "Surface history", "11": "Models", "12": "Unowned account matches", "13": "Owned GitHub enterprises", "14": "Enterprise surfaces", "15": "Enterprise adoption", "16": "UBB forecast and pool status", "17": "Copilot whitespace model" };
+    NAMES["23"] = "Proxima weekly Copilot usage by regional tenant";
     const items = [
       `<b>Consuming</b> = any of: Copilot active users, seats assigned, or UBB spend within the last 90 days, or Copilot billed last month. Accounts with no usage telemetry of their own are marked <i>usage not linked</i>. Where the dashboard finds Copilot usage on an unowned Salesforce account with a matching name (for example one auto-created by Data Syncer from a GitHub enterprise slug), it shows that usage in the account's detail and in What changed. It isn't added to KPIs or totals. Scope = accounts where you are the Salesforce Account Owner.`,
       `<b>Week over week</b> compares the latest 7 days with the 7 days before (from daily facts), so it works from the first run. Ownership changes compare with the saved snapshot closest to 7 days earlier.`,
@@ -460,6 +461,8 @@ const D = /*__DATA__*/null;
       chart({ title: "UBB spend by week", labels: LABELS, type: "bar", fmtY: v => "$" + compact(v), series: [{ name: "Gross", values: chrono(a.gross), color: PALETTE[0] }, { name: "Billable", values: chrono(a.billable), color: PALETTE[3] }] }),
       chart({ title: "AI units by week", labels: LABELS, type: "bar", series: [{ name: "AI units", values: chrono(a.aiu), color: PALETTE[4] }] }),
     ];
+    blocks.push(`<h3>Proxima weekly Copilot usage</h3><p class="small">Source 23 · Salesforce account ${esc(a.id)} · not added to account totals. Usage-side USD, not invoices.${D.stale_sources?.["23"] ? ` Carried from ${esc(D.stale_sources["23"])}.` : ""} ${esc(a.proxima_weekly_warning || "")}</p>` +
+      (a.proxima_weekly?.length ? `<table class="small"><thead><tr><th>Week ending</th><th>Tenant / stamp</th><th>Licensed</th><th>UBB users</th><th>AI units</th><th>Gross USD</th><th>Billable USD</th></tr></thead><tbody>${a.proxima_weekly.map(p => `<tr><td>${esc(p.week)}</td><td>${esc(p.slug)} / ${esc(p.stamp)}</td><td>${fmt(p.licensed)}</td><td>${fmt(p.users)}</td><td>${fmt(p.aiu, 2)}</td><td>${money(p.gross, 2)}</td><td>${money(p.billable, 2)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No regional observations available.</div>`));
     if (accR.some(isNum)) blocks.push(chart({ title: "Acceptance rate", labels: LABELS, fmtY: v => (v * 100).toFixed(0) + "%", series: [{ name: "Acceptance", values: chrono(accR), color: PALETTE[1] }] }));
     const ser = a.arr_series || [];
     if (ser.some(p => p.seats || p.total_arr)) blocks.push(chart({ title: "Contracted Copilot seats (month-ends)", labels: ser.map(p => p.date === "current" ? "now" : p.date.slice(0, 7)), type: "bar", series: [{ name: "Copilot seats", values: ser.map(p => p.seats), color: PALETTE[0] }] }) +

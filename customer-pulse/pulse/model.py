@@ -4,16 +4,22 @@ import glob
 import os
 import shutil
 
-from . import paths, rules, seats, seller, sources, status
+from . import paths, residency, rules, seats, seller, sources, status
 from .util import atomic_write_json, date_range, iso_now, read_json
 
 SCHEMA = 1
 SOURCE_OF = {("ghe", "contracted"): "contracted", ("ghas", "contracted"): "contracted", ("ghcp", "contracted"): "seats",
              ("ghe", "metered"): "metered", ("ghe", "ubu"): "volume", ("ghas", "committers"): "ghas",
              ("ghcp", "assigned"): "health", ("book", "owner"): None}
+SOURCE_OF.update({("ghas", k): v for k, v in (("code_scanning", "ghas"), ("secret_scanning", "ghas"),
+                                               ("quality_committers", "quality"), ("quality_repos", "quality"))})
+SOURCE_OF.update({(fam, k): "proxima_licensing" for k, (fam, _) in residency.MEASURES.items()})
 FAMILY_LABEL = {"ghe": "GHE", "ghas": "GHAS", "ghcp": "Copilot", "book": "Book", "all": "All products"}
 MEASURE_LABEL = {"contracted": "contracted seats", "metered": "metered users", "ubu": "billable users",
                  "committers": "active committers", "assigned": "assigned seats", "owner": "owner"}
+MEASURE_LABEL.update({"code_scanning": "Code Security active committers", "secret_scanning": "Secret Protection active committers",
+                      "quality_committers": "Code Quality active committers", "quality_repos": "Code Quality active repos",
+                      **{k: label for k, (_, label) in residency.MEASURES.items()}})
 RAW_KEEP_DAYS = 30
 
 
@@ -26,12 +32,20 @@ def event_text(e):
     a, b = _num_text(e.get("from")), _num_text(e.get("to"))
     pt = sources.TYPE_LABELS.get(e.get("product_type"), e.get("product_type"))
     what = f"{pt} seats" if pt else f"{fam} {meas}"
+    if e.get("scope"):
+        if e["measure"] == "maximum_committers":
+            what = "enterprise maximum committers"
+        what += f" [{e['scope']}; Revenue licensing]"
+    elif e["measure"] in ("code_scanning", "secret_scanning", "quality_committers", "quality_repos"):
+        what += " [Salesforce-account telemetry]"
     if k == "migration":
         moves = ", ".join(f"{sources.TYPE_LABELS.get(s['type'], s['type'])} {_num_text(s['from'])} → {_num_text(s['to'])}"
                           for s in e.get("detail") or [])
         text = f"{fam} seats moved between products ({moves})"
     elif k == "new_product":
-        text = f"New {what}: {b}"
+        text = f"New {what}: {a} → {b}" if e.get("scope") or e["family"] == "ghas" and e["measure"] != "contracted" else f"New {what}: {b}"
+    elif k == "first_observed":
+        text = f"First observed: {what} {b} (previous count unknown)"
     elif k == "product_to_zero":
         text = f"{what[0].upper() + what[1:]} went to zero ({a} → 0)"
     elif k in ("added", "dropped"):
@@ -335,6 +349,8 @@ def _event_new(e, notified, baseline, latest_by_source):
         return False
     if e["reverted"]:
         return bool(e.get("reverts") and e["reverts"] in notified)
+    if e.get("scope") and e.get("kind") == "first_observed":
+        return True
     if baseline:
         src = SOURCE_OF.get((e["family"], e["measure"]))
         return src is None or e["date"] == latest_by_source.get(src)
@@ -398,10 +414,12 @@ def build(cfg, today=None, run=None):
         dailies[acct] = daily
     names = {a["id"]: a["name"] for a in accs}
 
-    events = seats.all_events(src, ids, th)
+    events = seats.all_events(src, ids, th) + residency.events(cfg, today, set(ids))
+    events.sort(key=lambda e: (e["date"], -seats.PRIORITY_ORDER[e["priority"]]), reverse=True)
     prev_u, prev_date = _universe_history(cfg, src)
     events = seats.book_events(src["universe"], prev_u, prev_date, (src["files"].get("p01") or {}).get("raw_date") or today) + events
     latest = {k: (v[-1] if v else None) for k, v in hd.items()}
+    latest.update(proxima_licensing=today, quality=max((r[0] for rows in src["quality_daily"].values() for r in rows), default=None))
     window = th["changes_window_days"]
     doc, notified = load_notified()
     baseline = not ((doc or {}).get("sent") or notified)

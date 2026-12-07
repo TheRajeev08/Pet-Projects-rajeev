@@ -25,17 +25,24 @@ DATA = data_dir()
 STATE = os.path.expanduser("~/.copilot/session-state")
 ENTERPRISE_TOOLS = {"get_copilot_impact": "impact", "get_copilot_feature_settings": "settings"}
 NOT_FOUND = object()
+SCOPED_QUERIES = {"13", "14", "15", "18", "19", "20", "21"}
+
+
+def scope_verified(qid, payload):
+    return qid not in SCOPED_QUERIES or payload.get("identity_contract") == "stamp-scoped-v1"
 
 
 def queries():
     cfg = load_config()
     out = []
-    for path in sorted(glob.glob(os.path.join(QDIR, "*"))):
+    with open(os.path.join(QDIR, "_owned_dotcom.kql")) as f:
+        owned_dotcom = f.read().strip()
+    for path in sorted(glob.glob(os.path.join(QDIR, "[0-9][0-9]_*"))):
         name = os.path.basename(path)
         qid = name.split("_", 1)[0]
         with open(path) as f:
             text = f.read()
-        text = (text.replace("{{OWNER_ID}}", cfg["owner_sfdc_id"])
+        text = (text.replace("{{OWNED_DOTCOM}}", owned_dotcom).replace("{{OWNER_ID}}", cfg["owner_sfdc_id"])
                     .replace("{{OWNER_NAME}}", cfg["owner_name"])).strip()
         if name.endswith(".soql"):
             out.append({"qid": qid, "name": name, "tool": "query_salesforce", "db": None, "query": text})
@@ -200,6 +207,8 @@ def cmd_collect(args):
                 print(f"WARNING {q['qid']}: hit 1000-row cap; not collected")
                 continue
         found[q["qid"]] = {"collected_from": timestamp, "query_file": q["name"], "result": result}
+        if q["qid"] in SCOPED_QUERIES:
+            found[q["qid"]]["identity_contract"] = "stamp-scoped-v1"
 
     missing = [q["qid"] for q in qs if q["qid"] not in found]
     day = args.date or dt.date.today().isoformat()
@@ -218,7 +227,13 @@ def cmd_collect(args):
     else:
         print("Salesforce recommendations not found in this session; feed remains unknown or carried forward.")
     # A query collected earlier today is not missing; this keeps the Impact step re-runnable.
-    missing = [qid for qid in missing if not os.path.exists(os.path.join(out, f"{qid}.json"))]
+    def already_collected(qid):
+        path = os.path.join(out, f"{qid}.json")
+        if not os.path.exists(path):
+            return False
+        with open(path) as f:
+            return scope_verified(qid, json.load(f))
+    missing = [qid for qid in missing if not already_collected(qid)]
 
     for name, bucket in (("impact", impact), ("settings", settings)):
         if not bucket:
@@ -251,7 +266,10 @@ def owned_slugs(day=None):
         if not os.path.exists(path):
             continue
         with open(path) as f:
-            rows = (json.load(f).get("result") or {}).get("rows") or []
+            payload = json.load(f)
+            if not scope_verified("13", payload):
+                return []
+            rows = (payload.get("result") or {}).get("rows") or []
         return [r["slug"] for r in rows if r.get("slug")]
     return []
 

@@ -371,6 +371,27 @@ class DigestTest(fx.HomeCase):
         with self.assertRaises(SystemExit):
             digest.build_digest(self.m, dict(self.cfg(), digest_to=None))
 
+    def test_account_security_telemetry_reaches_email_without_aggregate_movement(self):
+        days = fx.W1[-3:]
+        fx.write_raw(self.home, fx.DAY1, "p05", fx.series([
+            ("acc1", "ghas", [(days[0], 10, 0, 3), (days[1], 10, 0, 3), (days[2], 10, 1, 2)]),
+            ("acc1", "code_quality", [(days[2], 2, 1), (days[0], None, None), (days[1], 1, 0)]),
+            ("acc2", "ghas", [(days[1], 0, None, None), (days[2], 1, None, None)]),
+            ("__meta__", "ghas_rows", fx.meta(days)),
+        ]))
+        m, st = model.build(self.cfg(), fx.DAY1)
+        ev = {e["measure"]: e for e in m["events"] if e["family"] == "ghas" and e["new"]}
+        self.assertEqual({k: (e["from"], e["to"]) for k, e in ev.items()},
+                         {"code_scanning": (0, 1), "secret_scanning": (3, 2), "quality_committers": (1, 2),
+                          "quality_repos": (0, 1), "committers": (0, 1)})
+        self.assertEqual(ev["quality_repos"]["kind"], "new_product")
+        self.assertEqual(ev["quality_committers"]["source"], "quality")
+        self.assertFalse(any(e.get("from") is None for e in ev.values()))
+        body, meta = digest.build_digest(m, self.cfg(), st)
+        for label in ("Code Security active committers", "Secret Protection active committers", "Code Quality active committers"):
+            self.assertIn(label, body["message"]["body"]["content"])
+        self.assertTrue(all(e["id"] in meta["ids"] for e in ev.values()))
+
     def test_busy_day_fits_size_budget(self):
         m = json.loads(json.dumps(self.m))
         long = "Synthetic reason text that is deliberately long to mimic a verbose rule explanation. " * 6

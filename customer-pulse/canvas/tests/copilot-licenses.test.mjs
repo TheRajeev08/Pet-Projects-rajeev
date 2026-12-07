@@ -49,6 +49,22 @@ test("license totals are Pulse-only, null-preserving and label partial metric co
     assert.equal(JSON.stringify(model), original);
 });
 
+test("Account 360 shows regional source weeks without adding them to rolling account windows", () => {
+    const model = fixture();
+    const usage = { ...dashboard, asof: { "07": "2030-01-04", "23": "2030-01-05" }, sources: { "07": {}, "23": {} },
+        accounts: [{ id: "a", aiu: [10], proxima_weekly: [{ week: "2030-01-05", aiu: 4.5, users: 2,
+            slug: "tenant<one>", stamp: "region-a", gross: 0, billable: null }] }] };
+    const data = copilotLicenses(model, usage);
+    assert.deepEqual(data.accountMetrics.readings.a.aiu, [10]);
+    assert.equal(data.aiuTrend.points.at(-1)[1], 10);
+    const html = renderView(model, { view: "account360", subview: "copilot", account: "a", copilotLicenses: data });
+    assert.match(html, /Proxima weekly Copilot usage/);
+    assert.match(html, /tenant&lt;one&gt;/);
+    assert.match(html, /Not added to q07/);
+    assert.match(html, /region-a/);
+    assert.match(html, /4\.5/);
+});
+
 test("reconciliation joins only unique confirmed/single slugs and never replaces Pulse zero", () => {
     const result = copilotLicenses(fixture(), dashboard);
     assert.deepEqual(result.rows.map(row => row.slug), ["example-a", "example-b", null]);

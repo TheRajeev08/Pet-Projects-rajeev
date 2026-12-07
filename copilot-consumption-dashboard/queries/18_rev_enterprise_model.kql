@@ -1,15 +1,15 @@
 // qid:18 db:rev_source — enterprise model usage: 7d/prior 7d/28d gross value and AI units, packed per enterprise
 let asof = toscalar(enterprise_account_daily_ubb_revenue_fact | where measurement_date > ago(21d) | summarize max(measurement_date));
-let snap = toscalar(database("c360").entity_all | where entity_type == "Enterprise Account" and measurement_date > ago(14d) | summarize max(measurement_date));
+{{OWNED_DOTCOM}}
 let owned = materialize(
-    database("c360").entity_all
-    | where entity_type == "Enterprise Account" and measurement_date == snap and sales_owner == "{{OWNER_NAME}}"
+    owned_dotcom
     | project eid = tolong(entity_id), slug = entity_name
     | summarize by eid, slug
     | summarize identity_count = count(), slug = take_any(slug) by eid);
 let usage = materialize(
     enterprise_account_daily_ubb_revenue_fact
     | where measurement_date > asof - 28d and measurement_date <= asof
+    | where stamp_converted == "dotcom"
     | join kind=inner owned on $left.enterprise_account_id == $right.eid
     | project eid, stamp = tostring(stamp_converted), ubb_integration_model_id, measurement_date,
         gross_usage_in_dollar, ai_units_consumed);
