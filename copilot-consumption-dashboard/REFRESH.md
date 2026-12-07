@@ -30,6 +30,12 @@ Config, data and output live in `~/CopilotConsumptionDashboard/`, outside the re
    ```
    This prints one block per file in `queries/` (22 today), like `=== 07 · query_kusto · database=rev_source ===`, followed by the query text. If it reports missing config, stop and tell the user to create `~/CopilotConsumptionDashboard/config.json` from `config.example.json`.
 
+   Rendering creates a private `data/active_run.json` and per-feed `data/ledger/`
+   entry. KQL headers include the run ID. Collect in that same session and after
+   that run's start; a previous run's same-day raw file is not current evidence.
+   Re-rendering starts a new run, so execute its required queries rather than
+   reusing an earlier nonce.
+
    Queries 19–21 read `rev_source_dependencies` (19) and `service_sales_analytics` (20, 21). Their columns were taken from the upstream table definitions, not from `getschema`. Before the first collection, run `<table> | getschema` once for each table named in their header comments. If a column is missing or renamed, report the query as blocked and repair it in code. Don't edit the printed text during a refresh.
 
 2. **Run every query verbatim**
@@ -48,6 +54,14 @@ Config, data and output live in `~/CopilotConsumptionDashboard/`, outside the re
    It accepts successful execution-pair and post-tool-hook events, preserving the
    tool timestamp and exact query match. Malformed or capped Kusto results are
    reported and not collected.
+
+   `customer-pulse/canvas/sources.json` is the shared source/SLA contract. Offline
+   syntax/identifier, identity-conflict and row-drop checks precede publication.
+   Missing or invalid critical feeds block the build; malformed optional feeds
+   are withheld with warnings. `data/quality.json` records the dated decision,
+   including failures, for the subsequent Pulse digest gate. A smoke check cannot
+   validate remote schemas or permissions. Do not repair quality failures by
+   relabelling collection dates or bypassing the gate.
 
 4. **Fetch Copilot Impact and feature settings per enterprise**
    ```bash

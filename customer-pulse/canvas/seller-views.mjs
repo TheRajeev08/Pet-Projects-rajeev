@@ -7,6 +7,8 @@ import { codeImpactAccountHtml, impactApplies } from "./copilot/code-impact.mjs"
 import { ENABLEMENT_LABELS } from "./copilot/impact.mjs";
 import { SOURCE_STATES, addDays, hasProduct, isDay, isNumber, seriesPoints } from "./model.mjs";
 import { chartPaths } from "./chart-paths.mjs";
+import { renderBrief } from "./account-brief.mjs";
+import { sourceHref } from "./source-status.mjs";
 
 export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, sparkline, table, actionsFor, renderRecommendations,
     actionsPanel, changesPanel, productCard, newSignalsPanel }) {
@@ -55,7 +57,7 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         };
         return `<p class="seller-source">Ready now data dates · Pulse account context: ${dates(["account"])} · Copilot q02/q09: ${dates(["q02_as_of", "q09_as_of"])} · Forecast q16: ${dates(["q16_as_of"])}</p>`;
     }
-    const panel = (title, content, meta = "") => `<section class="panel seller-panel"><div class="panel-head"><h2>${esc(title)}</h2></div>${meta}${content}</section>`;
+    const panel = (title, content, meta = "", feed = null) => `<section class="panel seller-panel"${feed ? ` data-source="${esc(feed)}"` : ""}><div class="panel-head"><h2>${esc(title)}</h2></div>${meta}${content}</section>`;
     function simpleTable(headings, rows, empty = "No data") {
         if (!rows.length) return `<p class="empty">${esc(empty)}</p>`;
         return `<div class="table-wrap"><table><thead><tr>${headings.map(h => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>`
@@ -74,10 +76,10 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
             `<option value="${esc(k)}"${k === value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
     }
     function metrics(items) {
-        return `<dl class="workspace-metrics">${items.map(([label, value, detail]) =>
-            `<div><dt>${esc(label)}</dt><dd>${value}</dd><dd class="metric-note">${detail || ""}</dd></div>`).join("")}</dl>`;
+        return `<dl class="workspace-metrics">${items.map(([label, value, detail, feed, field]) =>
+            `<div${feed ? ` data-source="${esc(feed)}"` : ""}${field ? ` data-field="${esc(field)}"` : ""}><dt>${esc(label)}</dt><dd>${value}</dd><dd class="metric-note">${detail || ""}</dd></div>`).join("")}</dl>`;
     }
-    function lineChart(series, label, unit = "Billed USD", dateLabel = "Date") {
+    function lineChart(series, label, unit = "Billed USD", dateLabel = "Date", drill = null) {
         const points = (series?.points ?? seriesPoints(series)).filter(([day]) => dayOf(day));
         const known = points.filter(([, value]) => typeof value === "number" && Number.isFinite(value));
         if (!known.length) return `<p class="empty">No reported ${esc(unit)} in this window.</p>`;
@@ -86,7 +88,8 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         const y = value => 165 - (value - min) / (max - min || 1) * 142;
         const x = day => 72 + (Date.parse(day) - low) / span * 580;
         const paths = chartPaths(points.map(p => p[1]), (value, i) => `${x(points[i][0]).toFixed(1)} ${y(value).toFixed(1)}`);
-        const dots = known.map(([day, value]) => `<circle cx="${x(day)}" cy="${y(value)}" r="3"><title>${esc(day)}: ${esc(value)} ${esc(unit)}</title></circle>`).join("");
+        const dots = known.map(([day, value]) => (drill ? `<a href="${esc(sourceHref(drill.feed, drill.account, { date: day, ...(drill.product ? { product: drill.product } : {}) }))}" aria-label="${esc(`${day}: ${value} ${unit}; inspect source rows`)}">` : "")
+            + `<circle cx="${x(day)}" cy="${y(value)}" r="4"><title>${esc(day)}: ${esc(value)} ${esc(unit)}</title></circle>${drill ? "</a>" : ""}`).join("");
         const axis = [...new Set([max, (max + min) / 2, min])].map(value => `<line class="grid-line" x1="72" x2="652" y1="${y(value)}" y2="${y(value)}"/><text x="64" y="${y(value) + 4}" text-anchor="end">${esc(unit.includes("USD") ? fmtMoney(value) : fmtInt(value))}</text>`).join("");
         const indices = [...new Set([0, Math.floor(points.length / 2), points.length - 1])];
         const gapNote = paths.gap ? " · Dashed lines span unreported periods." : "";
@@ -118,7 +121,8 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         return panel("Product consumption", `<div class="workspace-toolbar">${select(ui, "measure", "Measure", [["billed", "Invoice billing"], ["ghe", "GHE metered users"], ["copilot", "Copilot assigned seats"], ["security", "Security committers"]])}`
             + (measure === "billed" ? select(ui, "product", "Product", [["all", "All products"], ...products.map(p => [p.key, p.name])])
                 + select(ui, "period", "Closed months", [["13", "13 months"], ["6", "6 months"]]) : "") + "</div>"
-            + lineChart(measure === "billed" ? { ...data, points: data.points.slice(-count) } : data, label, unit),
+            + lineChart(measure === "billed" ? { ...data, points: data.points.slice(-count) } : data, label, unit, "Date",
+                { feed: { ghe: "metered", copilot: "copilot", security: "ghas" }[measure] || "seller.invoices", account: a.id, product }),
         measure === "billed" ? source(a, "invoices") : `<p class="seller-source">Daily observations in the stored telemetry window; not added across dates. Account source date ${date(a.as_of)}.</p>`);
     }
     function change(value) {
@@ -137,7 +141,7 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         const records = rowsOf(account, feed);
         const warning = info.state !== "ok" && records.length ? '<p class="notice warning">Retained evidence, not current reporting.</p>' : "";
         return panel(FEED_LABELS[feed], warning + simpleTable(columns.map(c => c[0]), records.map(r => columns.map(([, field, format]) =>
-            format ? format(r[field], r) : text(r[field])))), source(account, feed));
+            format ? format(r[field], r) : text(r[field])))), source(account, feed), "seller." + feed);
     }
     const recordColumns = [["Record", "title", (v, r) => link(r.url, v || r.name || r.id)], ["Date", "date", date],
         ["Status", "status"], ["Details", "description"]];
@@ -407,12 +411,13 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         const content = tab === "commercial" ? commercial(a, model) : tab === "products" ? accountTrend(a, model, ui) + productTable(a, model) + codeImpact(a, ui) + disclosure("Invoice quantities, runners & model costs", consumptionDetails(a, model))
             : tab === "copilot" ? accountCopilot(a, model, ui, true) : tab === "security" ? security(a) : tab === "success" ? success(a) : tab === "activity" ? activity(a, model, ui)
                 : tab === "contacts" ? contacts(a, ui) : tab === "stack" ? stack(a)
-                    : accountCopilot(a, model, ui) + `<div class="workspace-columns">${accountTrend(a, model, ui)}${whyNow(a, model)}</div>`
+                    : (ui.briefLoading ? '<p role="status">Loading the complete seller brief...</p>' : ui.briefError ? `<p role="alert">${esc(ui.briefError)}</p>`
+                        : ui.brief ? renderBrief(ui.brief) : "") + disclosure("Adoption, trend and engagement detail", accountCopilot(a, model, ui) + `<div class="workspace-columns">${accountTrend(a, model, ui)}${whyNow(a, model)}</div>`
                         + `<div class="workspace-columns">${contacts(a, ui, true)}${stack(a, true)}</div>`
                         + panel("Recent engagement", simpleTable(["Source", "Last observed", "Open SE issues"],
                             [["Email", date(activitySummary(a).lastEmail), integer(openSeCount(a))],
                                 ["Gong", date(activitySummary(a).lastMeeting), `<a href="#/account360/activity/account/${encodeURIComponent(a.id)}">View engagement</a>`]]))
-                        + renderRecommendations(model.recommendations, { accountId: a.id, now: ui.now });
+                        + renderRecommendations(model.recommendations, { accountId: a.id, now: ui.now }));
         const billing = billedLtm(a, model.date);
         return `<div class="account-toolbar"><a class="button" href="${esc(ui.returnHash || "#/account360")}">Back to accounts</a>`
             + `<label class="workspace-select">Switch account<select data-account-switch data-focus-key="account-switch">${allAccounts(model).map(r =>
@@ -477,10 +482,10 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         const reporting = accounts.filter(a => billedLtm(a, model.date).value != null);
         const incomplete = reporting.filter(a => billedLtm(a, model.date).months !== 12).length;
         const stats = [
-            ["Book ARR · USD", compactMoney(knownSum(accounts.map(a => a.arr))), `${accounts.filter(a => a.arr != null).length}/${accounts.length} accounts reporting`],
-            ["Observed billed LTM · USD", compactMoney(billed, "Billed"), `${reporting.length}/${accounts.length} accounts · ${incomplete} partial / aggregate histories`],
-            ["Open pipeline net ARR · USD", compactMoney(knownSum(accounts.map(a => a.open_pipeline_net_arr))), "Expected recurring revenue, not invoices"],
-            ["Renewals within 90 days", integer(accounts.some(a => a.renewing_in_days != null) ? renewing.length : null), `${renewing.filter(renewalRisk).length} with known risk signals · known dates only`],
+            ["Book ARR · USD", compactMoney(knownSum(accounts.map(a => a.arr))), `${accounts.filter(a => a.arr != null).length}/${accounts.length} accounts reporting`, "attributes", "arr"],
+            ["Observed billed LTM · USD", compactMoney(billed, "Billed"), `${reporting.length}/${accounts.length} accounts · ${incomplete} partial / aggregate histories`, "seller.invoices"],
+            ["Open pipeline net ARR · USD", compactMoney(knownSum(accounts.map(a => a.open_pipeline_net_arr))), "Expected recurring revenue, not invoices", "attributes", "open_pipeline_net_arr"],
+            ["Renewals within 90 days", integer(accounts.some(a => a.renewing_in_days != null) ? renewing.length : null), `${renewing.filter(renewalRisk).length} with known risk signals · known dates only`, "attributes", "renewing_90"],
         ];
         const mix = new Map();
         for (const a of accounts) for (const p of productRows(a, model.date)) {
@@ -492,7 +497,7 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
         return header("Your book", `${accounts.length} owned accounts · Snapshot ${model.date}`)
             + `<section class="product-cards overview-products" aria-label="Product overview">${["ghe", "ghas", "ghcp"].map(family => productCard(model, family)).join("")}`
             + `<section class="product-trend"><div class="card-head"><h2>Copilot AIU trend</h2><span class="muted">13 weeks</span></div>`
-            + (aiu ? lineChart(aiu, "Weekly AI units consumed", "AI units", "Week ending")
+            + (aiu ? lineChart(aiu, "Weekly AI units consumed", "AI units", "Week ending", { feed: "q07" })
                 : `<p class="empty">${ui.copilotLicensesLoading ? "Loading AI unit history…" : "Weekly AI unit history is unavailable for this snapshot."}</p>`)
             + (aiu ? `<p class="note">Latest week: ${integer(aiu.coverage.at(-1))}/${integer(aiu.total)} owned accounts reporting.</p>` : "") + "</section></section>"
             + metrics(stats)
@@ -502,7 +507,7 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
             + `<div class="attention-column">${actionsPanel(model, ui, { key: "overview", limit: 8 })}`
             + newSignalsPanel(model, ui)
             + '<div class="queue-links"><a href="#/signals">All signals</a><a href="#/recommendations">Recommendations</a></div></div></div>'
-            + `<div class="workspace-columns">${panel("Consumption movement", lineChart(portfolioSeries(model), "Closed-month invoiced history")
+            + `<div class="workspace-columns">${panel("Consumption movement", lineChart(portfolioSeries(model), "Closed-month invoiced history", "Billed USD", "Date", { feed: "seller.invoices" })
                 + '<p class="note">Reporting cohorts change. Unmatched total movement is not growth. See matched comparisons in Consumption.</p>'
                 + '<a href="#/consumption">Explore consumption</a>', bookSources(model, ["invoices"]))}${radar(model, ui)}</div>`
             + changesPanel(model, ui, { key: "overview", limit: 8 })
@@ -553,7 +558,7 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
                 : `<p class="empty">No positive billing-model evidence for ${esc(name)}.</p>`;
         const basis = selected ? selected.basis : products.flatMap(p => p.basis);
         return { selected: selected?.product ?? null, html: `<section class="panel seller-panel product-billing"><div class="panel-head"><h2>Product consumption</h2></div>${picker}`
-            + `<div class="workspace-columns"><div><h3>${esc(name)} metered consumption billed</h3>${lineChart(selected?.series ?? portfolioSeries(model), "13 closed months")}`
+            + `<div class="workspace-columns"><div><h3>${esc(name)} metered consumption billed</h3>${lineChart(selected?.series ?? portfolioSeries(model), "13 closed months", "Billed USD", "Date", { feed: "seller.invoices", product: selected?.product })}`
             + '<p class="note">Consumption invoices only. Volume license billing is not in this feed, so this is not total product billing.</p></div>'
             + `<div><h3>Metered vs. volume customers</h3>${evidenceCaption(basis)}<p class="note">Unique owned accounts per product</p>${split}${detail}`
             + `<details class="billing-rules"><summary>Billing sources & counting rules</summary>${billingRules}${bookSources(model, ["invoices", "mrr"])}</details></div></div></section>` };
@@ -615,17 +620,19 @@ export function createSellerViews({ esc, fmtInt, fmtMoney, fmtPct, fmtDay, spark
     function coverage(model, ui = {}) {
         const entries = allAccounts(model, ui.query || "").flatMap(a => Object.keys(FEED_LABELS).map(key => ({ a, key, f: feedOf(a, key) })));
         const filtered = entries.filter(({ key, f }) => (!ui.sellerOptions?.coverageSource || ui.sellerOptions.coverageSource === "all" || key === ui.sellerOptions.coverageSource)
-            && (!ui.sellerOptions?.coverageState || ui.sellerOptions.coverageState === "all" || f.state === ui.sellerOptions.coverageState));
+            && (!ui.sellerOptions?.coverageState || ui.sellerOptions.coverageState === "all" || f.state === ui.sellerOptions.coverageState
+                || (ui.sellerOptions.coverageState === "partial_or_stale" && ["partial", "stale"].includes(f.state))));
+        const drill = (count, filter) => `<a href="#/data?seller.coverageState=${filter}">${integer(count)}</a>`;
         return header("Coverage & freshness", "Collection freshness is separate from the date of the source evidence.")
-            + metrics([["Account / source pairs", integer(entries.length), "Internal sources only"],
-                ["Current rows", integer(entries.filter(r => r.f.state === "ok").length), "Not proof of complete discovery"],
-                ["Partial or stale", integer(entries.filter(r => ["partial", "stale"].includes(r.f.state)).length), "Retained evidence remains inspectable"],
-                ["Failed reads", integer(entries.filter(r => r.f.state === "failed").length), "Unknown, not empty"]])
+            + metrics([["Account / source pairs", drill(entries.length, "all"), "Internal sources only"],
+                ["Current rows", drill(entries.filter(r => r.f.state === "ok").length, "ok"), "Not proof of complete discovery"],
+                ["Partial or stale", drill(entries.filter(r => ["partial", "stale"].includes(r.f.state)).length, "partial_or_stale"), "Retained evidence remains inspectable"],
+                ["Failed reads", drill(entries.filter(r => r.f.state === "failed").length, "failed"), "Unknown, not empty"]])
             + panel("Account / source matrix", `<div class="workspace-toolbar"><label class="workspace-search">Account<input type="search" data-search data-focus-key="coverage-search" value="${esc(ui.query || "")}"></label>`
                 + select(ui, "coverageSource", "Source", [["all", "All sources"], ...Object.entries(FEED_LABELS)])
-                + select(ui, "coverageState", "State", [["all", "All states"], ...Object.entries(states)]) + "</div>"
+                + select(ui, "coverageState", "State", [["all", "All states"], ["partial_or_stale", "Partial or stale"], ...Object.entries(states)]) + "</div>"
                 + simpleTable(["Account", "Source", "State", "Dates & details"], filtered.map(({ a, key, f }) =>
-                    [accountLink(a), esc(FEED_LABELS[key]), esc(states[f.state] || "No data"), `<details><summary>Data ${date(f.as_of)} · Collected ${date(f.collected_at)}</summary>${source(a, key)}</details>`]))
+                    [accountLink(a), `<a href="${esc(sourceHref("seller." + key, a.id))}">${esc(FEED_LABELS[key])}</a>`, esc(states[f.state] || "No data"), `<details><summary>Data ${date(f.as_of)} · Collected ${date(f.collected_at)}</summary>${source(a, key)}</details>`]))
                 + '<p class="note">No rows does not mean zero. Failed or stale sources do not contribute to current rollups. Gainsight gaps may reflect parent/sibling attribution.</p>');
     }
     function productExtras(model, family) {

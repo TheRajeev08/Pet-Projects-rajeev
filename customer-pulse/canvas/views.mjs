@@ -10,6 +10,7 @@ import { chartPaths } from "./chart-paths.mjs";
 import { codeImpactPortfolioHtml, codeImpactSummaryHtml, impactApplies } from "./copilot/code-impact.mjs";
 import { createSellerViews } from "./seller-views.mjs";
 import { ACCOUNT_LABELS, bookFeedCoverage } from "./seller-data.mjs";
+import { registryView } from "./source-status.mjs";
 
 export const ROW_LIMIT = 50;
 export const VIEW_LABELS = { overview: "Overview", top50: "Top 50", account360: "Accounts", consumption: "Consumption",
@@ -886,8 +887,9 @@ export function renderView(model, ui = {}) {
     if (ui.view === "pipeline") return seller.pipeline(model, ui);
     if (ui.view === "copilot") {
         if (!ui.subview || ui.subview === "seats") return renderCopilotPortfolio(model, ui, seller.familyHistory(model, ui)) + seller.copilotExtras(model);
+        const deskFilters = new URLSearchParams(Object.entries(ui.filters || {}).filter(([k]) => k.startsWith("desk.")).map(([k, v]) => [k.slice(5), v]));
         return copilotHead(model, ui) + embedFrame(ui, { name: "copilot-dashboard", title: "Copilot adoption dashboard",
-            src: ui.embedSrc || `copilot/?embed=1${ui.account || ui.copilotAccount ? `&view=${ui.subview}` : ""}#/${ui.account || ui.copilotAccount ? `account/${encodeURIComponent(ui.account || ui.copilotAccount)}` : ui.subview}` });
+            src: ui.embedSrc || `copilot/?embed=1${ui.account || ui.copilotAccount ? `&view=${ui.subview}` : ""}#/${ui.account || ui.copilotAccount ? `account/${encodeURIComponent(ui.account || ui.copilotAccount)}` : ui.subview}${deskFilters.size ? `?${deskFilters}` : ""}` });
     }
     if (ui.view === "impact") {
         return '<nav class="copilot-subnav" aria-label="Impact views"><a href="copilot/#/impact" target="_blank" rel="noopener noreferrer">Open Copilot Impact in its own tab</a></nav>'
@@ -896,7 +898,8 @@ export function renderView(model, ui = {}) {
     if (VIEW_FAMILY[ui.view]) return renderProduct(model, ui, VIEW_FAMILY[ui.view], seller.familyHistory(model, ui)) + seller.productExtras(model, VIEW_FAMILY[ui.view]);
     if (ui.view === "signals") return renderSignals(model, ui);
     if (ui.view === "recommendations") return renderRecommendations(model.recommendations, { filter: ui.recommendationFilter, query: ui.query, now: ui.now });
-    if (ui.view === "data") return seller.coverage(model, ui) + `<details class="panel"><summary>Source definitions & action rules</summary>${renderData(model)}</details>`;
+    if (ui.view === "data") return registryView(model, ui) + (!ui.filters?.feed ? seller.coverage(model, ui) : "")
+        + `<details class="panel"><summary>Source definitions & action rules</summary>${renderData(model)}</details>`;
     return seller.overview(model, ui);
 }
 

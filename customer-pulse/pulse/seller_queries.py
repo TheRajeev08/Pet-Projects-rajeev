@@ -3,6 +3,7 @@
 Each query is account-scoped and packs bounded rows per account. The collector rejects
 truncated bags. Invoice charges are additive; snapshot metrics and distinct actors are not.
 """
+from . import registry
 
 FEEDS = {
     "invoices": ("rev_source", "salesforce_account_monthly_consumption_invoices_fact", "salesforce_account_id",
@@ -86,22 +87,14 @@ actions_goals=actions_measurable_goals__pt, url=plan_slides_link"""),
 ['type'], attendees=external_attendees, internal_attendees, products=str_products_discussed, notes=notes__pt"""),
 }
 
-LABELS = {
-    "invoices": "Consumption invoices", "actions": "Actions usage (experimental)",
-    "protection": "Repository protection (experimental)", "model_cost": "Copilot model cost",
-    "selfserve": "Self-serve Team", "mrr": "Recurring revenue", "opportunities": "License opportunities",
-    "support": "Support tickets", "services": "Services bookings", "retention": "Revenue retention (experimental)",
-    "risks": "Gainsight risks", "sentiment": "Gainsight sentiment", "success": "Success plans",
-    "timeline": "Gainsight timeline", "contacts": "Salesforce contacts", "issues": "SE linked issues",
-    "pocs": "Proofs of concept", "gong": "Gong calls", "notes": "Account notes", "partners": "Partners",
-    "hierarchy": "Child accounts", "github_accounts": "Enterprise mapping", "budgets": "Enterprise budgets", "emails": "Outlook email metadata",
-    "tech_stack": "Tech stack",
-}
+LABELS = {f["id"].removeprefix("seller."): f["label"] for f in registry.feeds("seller")}
+SLAS = {f["id"].removeprefix("seller."): f["sla_days"] for f in registry.feeds("seller")}
 
 
 def render(feed, ids, today, nonce):
     import json
     from .queries import SFDC_ID
+    from .quality import syntax_issues
 
     if not ids or any(not SFDC_ID.fullmatch(aid) for aid in ids):
         raise ValueError("Seller queries require canonical Salesforce account IDs")
@@ -109,4 +102,7 @@ def render(feed, ids, today, nonce):
     query = (f"// seller:{feed} run:{nonce}\nlet today=datetime({today});\n"
              f"{table}\n| where {account} in (dynamic({json.dumps(ids)}))\n| where {window}\n{projection}\n"
              "| order by ['date'] asc\n| summarize row_count=count(), data=make_list(pack_all(), 10000), as_of=max(source_date) by account_id")
+    issues = syntax_issues(query)
+    if issues:
+        raise ValueError(f"{feed}: {'; '.join(issues)}")
     return {"database": db, "query": query}

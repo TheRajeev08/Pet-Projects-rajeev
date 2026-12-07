@@ -19,6 +19,7 @@ import sys
 
 from paths import ROOT, dashboard_path, data_dir
 import recommendations
+import source_contracts
 
 DATA = data_dir()
 WEEKS = 13
@@ -633,6 +634,7 @@ def load_raw(day):
             sys.exit("No data/raw/<date>/ folder — run the refresh first (see REFRESH.md).")
         day = days[-1]
     folder = os.path.join(base, day)
+    active_run = source_contracts.read_json(os.path.join(DATA, "active_run.json"))
     raw, meta = {}, {}
     for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
         qid = os.path.basename(path)[:-5]
@@ -640,6 +642,9 @@ def load_raw(day):
             continue
         with open(path) as f:
             payload = json.load(f)
+        if active_run and active_run["date"] == day and payload.get("run_id") != active_run["run_id"]:
+            print(f"WARNING: query {qid} belongs to another run; excluded from current evidence.", file=sys.stderr)
+            continue
         res = payload["result"]
         rows = res.get("records") if "records" in res else res.get("rows", [])
         raw[qid] = [{k: dec(v) for k, v in r.items()} for r in rows]
@@ -1293,13 +1298,15 @@ def main():
 
     day, raw, meta = load_raw(args.date)
     carried = carry_forward(day, raw, meta)
-    missing = [f"{q:02d}" for q in range(1, 23) if f"{q:02d}" not in raw]
+    checks = source_contracts.audit(day, raw, meta, DATA)
+    missing = [qid for qid in source_contracts.registry.query_contracts("copilot") if qid not in raw]
     if "01" in missing:
         sys.exit("Query 01 (owned accounts) is required.")
     model = build(day, raw, meta)
     add_flags(model)
     model["missing_sources"] = missing
     model["stale_sources"] = carried
+    source_contracts.enrich(model, DATA, checks)
     prev = previous_snapshot(day)
     model["compared_to"] = prev["data_date"] if prev else None
     model["changes"] = changes(model, prev)

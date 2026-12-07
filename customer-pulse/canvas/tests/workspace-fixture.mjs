@@ -16,6 +16,18 @@ export function workspaceModel() {
     model.status = "ok";
     model.owner = "Synthetic preview - not customer data";
     model.sources = [{ feed: "book", label: "Synthetic book", state: "ok", as_of: model.date, messages: [] }];
+    const doc = JSON.parse(fs.readFileSync(new URL("../sources.json", import.meta.url), "utf8"));
+    model.registry = { schema_version: doc.schema_version, regional_identity: doc.regional_identity,
+        feeds: doc.feeds.map(f => ({ ...doc.defaults, ...doc.groups[f.group], ...f })) };
+    model.sources = model.registry.feeds.filter(f => f.group === "pulse").map(f => ({
+        feed: f.id, qid: f.query_id, label: f.label, state: f.id === "ghas" ? "stale" : "ok",
+        as_of: f.id === "ghas" ? "2026-11-18" : model.date, raw_date: model.date, rows: 64, messages: [],
+    }));
+    model.run_ledger = { run_id: "synthetic-run", date: model.date, started_at: model.generated_at,
+        feeds: Object.fromEntries(model.registry.feeds.map(f => [f.id, { planned: f.group === "pulse",
+            attempted: f.group === "pulse", collected: f.group === "pulse", failed: false, skipped: f.group !== "pulse",
+            state: f.group === "pulse" ? "collected" : "skipped", as_of: f.group === "pulse" ? model.date : null,
+            reason: f.group === "pulse" ? null : "Not scheduled in this synthetic run" }])) };
     const names = ["Alder Labs", "Beacon Systems", "Cedar Works", "Drift Engineering", "Elm Software",
         "Fieldstone Research", "Grove Robotics", "Harbor Platforms", "Iris Manufacturing", "Juniper Digital"];
     const feed = (records, state = "ok") => ({ state, records, as_of: model.date, collected_at: model.date });
@@ -119,12 +131,12 @@ export function workspaceCopilotModel(model = workspaceModel()) {
                 ({ surface, integration, l28, aiu28, feature_metrics_known: { l28: true, aiu28: true } })),
             models: i ? [] : [{ model: "Synthetic model A", l28: 351 }, { model: "Synthetic model B", l28: 117 }],
             ...impact.accounts[a.id] })),
-        portfolio: { owned: 64, consuming: 64, a7: [110, 120], gross: [200, 210], at_risk: [2, 1], ...impact.portfolio },
+        portfolio: { owned: model.accounts.length, consuming: model.accounts.length, a7: [110, 120], gross: [200, 210], at_risk: [2, 1], ...impact.portfolio },
         enterprises: impact.enterprises, cca_opportunities: impact.cca_opportunities,
     };
 }
 
-export function createWorkspaceHome(home) {
+export function createWorkspaceHome(home, { indices = null } = {}) {
     if (!path.isAbsolute(home)) throw new Error("Provide an absolute synthetic preview directory.");
     if (fs.existsSync(home)) {
         const stat = fs.lstatSync(home);
@@ -137,6 +149,17 @@ export function createWorkspaceHome(home) {
     fs.mkdirSync(copilot, { recursive: true });
     const writeNewJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data), { flag: "wx" });
     const model = workspaceModel();
+    if (indices) {
+        model.accounts = model.accounts.filter((_, i) => indices.includes(i));
+        model.actions = model.actions.filter(a => model.accounts.some(r => r.id === a.account_id));
+        model.kpis.overall.accounts = model.accounts.length;
+        model.kpis.overall.arr = model.accounts.reduce((n, a) => n + (a.arr || 0), 0);
+        for (const [family, usage] of [["ghe", "metered"], ["ghas", "committers"], ["ghcp", "assigned"]]) {
+            model.kpis[family].accounts = model.accounts.length;
+            model.kpis[family].contracted.value = model.accounts.reduce((n, a) => n + (a.products[family].contracted || 0), 0);
+            model.kpis[family][usage].value = model.accounts.reduce((n, a) => n + (a.products[family][usage] || 0), 0);
+        }
+    }
     model.copilot = { model_path: path.join(copilot, "model.json") };
     writeNewJson(path.join(home, "config.json"), { copilot_home: copilot, owner_name: model.owner });
     writeNewJson(path.join(home, "model.json"), model);

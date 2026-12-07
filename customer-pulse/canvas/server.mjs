@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -7,9 +7,15 @@ import { fileURLToPath } from "node:url";
 import { ACTION_STATES, copilotLicenses, isObject, validateModel, withActionStates } from "./model.mjs";
 import { validateModel as validateCopilotModel } from "./copilot/insights.mjs";
 import { dedupeSignals } from "./seller-data.mjs";
+import { resolveRegistry, sourceStatuses } from "./source-status.mjs";
+import { accountEvidence, evidenceRows, meetingPrepHtml } from "./account-brief.mjs";
 
 const assets = dirname(fileURLToPath(import.meta.url));
 const STATIC = {
+    "/source-status.mjs": "text/javascript; charset=utf-8",
+    "/account-brief.mjs": "text/javascript; charset=utf-8",
+    "/brief-print.css": "text/css; charset=utf-8",
+    "/evidence.css": "text/css; charset=utf-8",
     "/chart-paths.mjs": "text/javascript; charset=utf-8",
     "/app.js": "text/javascript; charset=utf-8",
     "/model.mjs": "text/javascript; charset=utf-8",
@@ -302,6 +308,37 @@ async function readJsonBody(req, limit, code) {
 }
 
 export async function startCanvasServer({ paths = pulsePaths(), refresh, port = 0, pollMs = 4000 }) {
+    const registry = resolveRegistry(JSON.parse(await readFile(join(assets, "sources.json"), "utf8")));
+    async function ledgerFiles(folder) {
+        let files;
+        try { files = await readdir(folder); }
+        catch (error) { if (error.code === "ENOENT") return []; throw error; }
+        return Promise.all(files.filter(f => /^[A-Za-z0-9._-]+\.json$/.test(f)).map(f => readOptionalJson(join(folder, f))));
+    }
+    async function copilotEvidence() {
+        const modelPath = await copilotModelPath(paths);
+        const payload = await readCopilotModel(modelPath);
+        const config = await readOptionalJson(join(dirname(modelPath), "config.json"));
+        const data = config?.data_dir ? pulseHome(config.data_dir) : join(dirname(modelPath), "data");
+        const [runs, quality] = await Promise.all([ledgerFiles(join(data, "ledger")), readOptionalJson(join(data, "quality.json"))]);
+        if (payload.model.run_ledger) runs.push(payload.model.run_ledger);
+        return { ...payload, model: { ...payload.model, run_ledgers: runs.filter(Boolean), latest_quality: quality } };
+    }
+    async function evidenceContext() {
+        const [{ model }, items] = await Promise.all([readModel(paths.model), readActionStates(paths.actioned)]);
+        let copilot = null, copilotError = null;
+        try { copilot = (await copilotEvidence()).model; }
+        catch (error) {
+            if (!(error instanceof CanvasRequestError)) throw error;
+            copilotError = error.message;
+        }
+        const runs = await ledgerFiles(join(paths.home, "state", "ledger"));
+        if (model.run_ledger) runs.push(model.run_ledger);
+        runs.push(...(copilot?.run_ledgers || []));
+        const pulse = { ...withActionStates(model, items), registry, run_ledgers: runs.filter(Boolean) };
+        pulse.source_status = sourceStatuses(pulse, copilot, registry, pulse.run_ledgers);
+        return { pulse, copilot, copilotError };
+    }
     const token = randomBytes(24).toString("hex");
     const clients = new Set();
     const copilotClients = new Set();
@@ -343,7 +380,8 @@ export async function startCanvasServer({ paths = pulsePaths(), refresh, port = 
 
     const server = createServer(async (req, res) => {
         try {
-            const route = new URL(req.url, "http://127.0.0.1").pathname;
+            const requestUrl = new URL(req.url, "http://127.0.0.1");
+            const route = requestUrl.pathname;
             if (req.method === "GET" && route === "/copilot") {
                 res.writeHead(302, { Location: "/copilot/" });
                 res.end();
@@ -352,7 +390,9 @@ export async function startCanvasServer({ paths = pulsePaths(), refresh, port = 
                 headers(res, "text/html; charset=utf-8");
                 res.end(html);
             } else if (req.method === "GET" && route === "/copilot/api/model") {
-                json(res, 200, await readCopilotModel(await copilotModelPath(paths)));
+                const payload = await copilotEvidence();
+                json(res, 200, { ...payload, model: { ...payload.model, registry,
+                    source_status: sourceStatuses(null, payload.model, registry, payload.model.run_ledgers) } });
             } else if (req.method === "GET" && route === "/copilot/api/status") {
                 json(res, 200, await copilotStatus());
             } else if (req.method === "GET" && route === "/copilot/classic") {
@@ -380,6 +420,24 @@ export async function startCanvasServer({ paths = pulsePaths(), refresh, port = 
                 const content = await readFile(join(assets, route.slice(1)));
                 headers(res, STATIC[route]);
                 res.end(content);
+            } else if (req.method === "GET" && ["/api/account-brief", "/meeting-prep", "/api/evidence"].includes(route)) {
+                const { pulse, copilot, copilotError } = await evidenceContext();
+                const id = requestUrl.searchParams.get("account");
+                if (route === "/api/evidence") {
+                    const feed = requestUrl.searchParams.get("feed");
+                    if (!registry.feeds.some(f => f.id === feed)) throw new CanvasRequestError("source_unknown", 404, "Unknown registered source");
+                    const payload = evidenceRows(pulse, copilot, feed, id, Object.fromEntries(requestUrl.searchParams));
+                    json(res, 200, { ...payload, ...(copilotError && (feed.startsWith("q") || ["impact", "settings", "recommendations"].includes(feed))
+                        ? { note: `${payload.note} Copilot snapshot unavailable: ${copilotError}` } : {}) });
+                } else {
+                    const payload = accountEvidence(pulse, copilot, id);
+                    if (!payload) throw new CanvasRequestError("account_unknown", 404, "Account is not in this snapshot");
+                    payload.copilotError = copilotError;
+                    if (route === "/meeting-prep") {
+                        headers(res, "text/html; charset=utf-8");
+                        res.end(meetingPrepHtml(payload));
+                    } else json(res, 200, payload);
+                }
             } else if (req.method === "GET" && route === "/api/model") {
                 // Stat the overlay files before reading them so a concurrent change always produces a newer revision.
                 const [actionedRev, statusRev] = await Promise.all([revisionOf(paths.actioned), revisionOf(paths.status)]);
@@ -400,8 +458,10 @@ export async function startCanvasServer({ paths = pulsePaths(), refresh, port = 
                     recommendations = { status: "unknown", reason: `Copilot model unavailable: ${error.message}` };
                 }
                 refresh.observe(result.revision);
+                const context = await evidenceContext();
                 json(res, 200, {
                     model: { ...withActionStates(result.model, items), recommendations,
+                        registry, source_status: context.pulse.source_status, run_ledgers: context.pulse.run_ledgers,
                         signals: dedupeSignals(withActionStates(result.model, items).signals || [], recommendations) },
                     revision: `${result.revision}|${actionedRev}|${statusRev}`,
                     build,

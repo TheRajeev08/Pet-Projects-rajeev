@@ -13,7 +13,7 @@ import html
 import json
 import os
 
-from . import paths
+from . import paths, quality
 from .collect import events_path, iter_events, since_filter, tool_results
 from .model import load_notified, notified_path
 from .util import atomic_write_json, human_day, iso_now, read_json
@@ -24,7 +24,7 @@ MAX_BODY_BYTES = 14000
 KEEP_NOTIFIED_DAYS = 120
 PRI_COLOR = {"High": "#cf222e", "Medium": "#9a6700", "Notify": "#0969da", "Info": "#57606a"}
 STATE_LABEL = {"failed": "Failed", "missing": "Missing", "suspect": "Suspect", "stale": "Stale", "ok": "OK",
-               "not_connected": "Not connected"}
+               "not_connected": "Not connected", "planned": "Unexecuted", "attempted": "Awaiting result", "skipped": "Skipped"}
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
 
 
@@ -86,6 +86,7 @@ def build_digest(model, cfg, status=None, today=None):
     issues = _issue_feeds(model)
     build_error = (status or {}).get("build_error")
     stale_model = model["date"] != date
+    blockers = quality.send_blockers(model, status, date)
 
     subject = f"Customer Pulse · {date} · {len(high) + signal_high} high"
     if issues or build_error or stale_model:
@@ -93,6 +94,11 @@ def build_digest(model, cfg, status=None, today=None):
 
     parts = [f'<div style="font-family:{FONT};font-size:14px;color:#1f2328;max-width:720px">',
              f'<h2 style="font-size:18px;margin:0 0 4px">Customer Pulse · {_e(date)}</h2>']
+    if blockers:
+        parts.append(_section("SEND BLOCKED - critical data gates", [_e(b) for b in blockers]))
+    warnings = [i for i in model.get("quality", {}).get("issues", []) if not i["critical"]]
+    if warnings:
+        parts.append(_section("Non-critical source warnings", [_e(f"{i['source']}: {i['message']}") for i in warnings]))
     k = model["kpis"]["overall"]
     parts.append(f'<p style="margin:0 0 8px;color:#57606a">{k["accounts"]} accounts · {len(high) + signal_high} new high · '
                  f'{sum(1 for e in events if e["priority"] != "Info")} new seat changes · '
@@ -163,6 +169,7 @@ def build_digest(model, cfg, status=None, today=None):
     else:
         raise ValueError("Digest exceeds MAX_BODY_BYTES even with all item rows omitted")
     meta = {
+        "send_blocked": bool(blockers), "blockers": blockers,
         "date": date, "subject": subject, "to": to, "generated_at": iso_now(), "model_generated_at": model.get("generated_at"),
         "ids": sorted({e["id"] for e in model["events"]} | {a["id"] for a in model["actions"]}
                       | {s["id"] for s in signals[:limit]} | {s["id"] for s in fyi_items}),
@@ -191,6 +198,8 @@ def latest_meta():
 
 def needs_send(meta):
     """False when this date's email already went out and nothing new has appeared since (a repeat run)."""
+    if meta.get("send_blocked"):
+        return False
     doc, _ = load_notified()
     sent_today = any(s.get("date") == meta["date"] for s in (doc or {}).get("sent") or [])
     c = meta["counts"]
@@ -228,6 +237,8 @@ def find_send(meta, session, events=None):
 
 def mark_sent(meta, session, force=False, events=None):
     """Record every id in the digest as notified. Returns the send timestamp (or 'forced')."""
+    if meta.get("send_blocked"):
+        raise ValueError("Cannot mark a digest sent while critical data gates are blocked")
     sent_at = find_send(meta, session, events=events)
     if not sent_at and not force:
         raise SystemExit("No successful WorkIQ /me/sendMail with this digest's subject was found in this session's log "

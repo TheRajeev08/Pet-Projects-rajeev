@@ -10,7 +10,7 @@ import os
 import re
 import secrets
 
-from . import paths
+from . import paths, ledger, quality
 from .util import atomic_write_json, atomic_write_text, read_json
 
 HEADER = re.compile(r"^// qid:(p\d\d) db:(\w+) — .+$")
@@ -100,11 +100,15 @@ def load(cfg, run_id, query_dir=None):
             raise SystemExit(f"{name}: unresolved placeholder in rendered query")
         if len(text) > 10000:
             raise SystemExit(f"{name}: rendered query is {len(text)} characters; the Revenue MCP limit is 10000")
+        errors = quality.syntax_issues(text, "soql" if tool == "query_salesforce" else "kql")
+        if errors:
+            raise ValueError(f"{name}: {'; '.join(errors)}")
         out.append({"qid": qid, "name": name, "tool": tool, "db": db, "query": text})
     return out
 
 
 def write_rendered(run, qs):
+    ledger.start(run, [feed for q in qs for feed in ledger.for_query(q["qid"])])
     folder = os.path.join(paths.state_dir(), "rendered", run["run_id"])
     for q in qs:
         ext = "soql" if q["tool"] == "query_salesforce" else "kql"

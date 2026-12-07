@@ -7,17 +7,11 @@ import glob
 import os
 import statistics
 
-from . import paths
+from . import paths, registry
 from .util import decode_dynamic, num, read_json, truthy
 
-SOURCES = {
-    "p01": {"label": "Salesforce book", "lag": 0},
-    "p02": {"label": "Contracts", "lag": 1},
-    "p03": {"label": "GHE usage", "lag": 2},
-    "p04": {"label": "Copilot", "lag": 3},
-    "p05": {"label": "GHAS committers", "lag": 2},
-    "p06": {"label": "Account attributes", "lag": 2},
-}
+SOURCES = {qid: {"label": f["label"], "lag": f["expected_lag_days"]}
+           for qid, f in registry.query_contracts("pulse").items()}
 
 GHE_TYPES = ("GitHub Enterprise", "GitHub Enterprise Cloud", "GitHub Enterprise Server", "Visual Studio")
 GHAS_TYPES = ("Advanced Security", "GHSP", "GHCS")

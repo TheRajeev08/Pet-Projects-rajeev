@@ -4,7 +4,7 @@ import glob
 import os
 import shutil
 
-from . import paths, rules, seats, seller, sources, status
+from . import paths, rules, seats, seller, sources, status, registry, ledger, quality
 from .util import atomic_write_json, date_range, iso_now, read_json
 
 SCHEMA = 1
@@ -388,6 +388,9 @@ def build(cfg, today=None, run=None):
     """Compute everything and return (model, status). Pure apart from the universe history snapshot."""
     today = today or dt.date.today().isoformat()
     th = cfg["thresholds"]
+    checks = quality.evaluate_pulse(cfg, today)
+    if checks["blocked"]:
+        raise quality.QualityError("; ".join(f"{i['source']}: {i['message']}" for i in checks["issues"]))
     src = sources.load_all(cfg, today)
     hd = {k: sorted(v) for k, v in src["healthy"].items()}
     ids, book_source = book_ids(src)
@@ -435,19 +438,23 @@ def build(cfg, today=None, run=None):
                          "qid": None, "raw_date": None, "via": "local", "held": [], "rows": 0}]
     seller.enrich(accs, cfg, today)
     signal_items += seller.internal_signals(accs)
-    feeds = status.feed_status(src, today, th) + signal_feeds
+    run_ledger = ledger.load(run)
+    feeds = status.feed_status(src, today, th, run_ledger) + signal_feeds
+    if run_ledger:
+        run_ledger = ledger.measurements(run, feeds)
     model = {
         "schema": SCHEMA, "generated_at": iso_now(), "date": today, "run": run,
         "owner": cfg.get("owner_name"), "book_source": book_source, "baseline": baseline,
         "thresholds": th, "changes_window_days": window,
         "sources": feeds, "status": status.overall(feeds),
+        "registry": registry.snapshot(), "run_ledger": run_ledger, "quality": checks,
         "kpis": build_kpis(accs, dailies, hd, events, actions),
         "accounts": accs, "events": events, "actions": actions, "signals": signal_items,
         "copilot": {"model_path": paths.copilot_model_path(cfg), "workflow_id": cfg.get("workflow_id")},
     }
     model["kpis"]["overall"]["new_high"] += sum(1 for s in signal_items if s["new"] and s["verified"] and s["priority"] == "High")
     st = {"generated_at": model["generated_at"], "date": today, "run": run, "overall": model["status"],
-          "feeds": feeds, "build_error": None, "baseline": baseline,
+          "feeds": feeds, "build_error": None, "baseline": baseline, "run_ledger": run_ledger, "quality": checks,
           "counts": {"accounts": len(accs), "events": len(events), "actions": len(actions), "signals": len(signal_items)}}
     return model, st
 
