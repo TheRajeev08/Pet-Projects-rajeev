@@ -11,6 +11,7 @@ import { renderRecommendations } from "../recommendations.mjs";
 import { chartPaths } from "../chart-paths.mjs";
 import { featureUsagePanel } from "./feature-usage.mjs";
 import { codeImpactAccountHtml, codeImpactEnterpriseHtml, codeImpactPortfolioHtml, impactPayload } from "./code-impact.mjs";
+import { decorateEvidence, evidenceRowEvent } from "../source-status.mjs";
 
 const app = document.querySelector("#app");
 const embedded = new URLSearchParams(location.search).get("embed") === "1";
@@ -54,6 +55,7 @@ const STATUS_LABELS = {
 };
 const LANE_LABELS = Object.fromEntries(LANES.map(lane => [lane.id, lane.label]));
 const DESK_LIMITS = { verify: 6, now: 8, watch: 8, grow: 6 };
+const HEALTH_COLORS = ["Green", "Yellow", "Red"];
 
 const state = {
     model: null, revision: null, loading: true, loadError: null, eventWarning: null,
@@ -511,10 +513,11 @@ function renderAccounts() {
                 const item = queueMap.get(a.id);
                 const status = accountStatus(m, a);
                 const health = a.health_cat && hasSources(m, "06") ? a.health_cat : null;
+                const healthClass = HEALTH_COLORS.find(color => color === health);
                 return `<tr><td><button type="button" class="account-link" data-account="${H(a.id)}">${H(a.name)}</button>` +
                     `<span class="account-sub">${H(accountSubtitle(a))}</span></td>` +
                     `<td class="optional"><span class="status ${status}">${H(STATUS_LABELS[status])}</span></td>` +
-                    `<td>${health ? `<span class="health ${health}">${H(health)}</span>` : "&mdash;"}</td>` +
+                    `<td>${health ? `<span class="health${healthClass ? ` ${healthClass}` : ""}">${H(health)}</span>` : "&mdash;"}</td>` +
                     `<td class="num">${num(reading(a, "licenses"))}</td>` +
                     `<td class="num">${num(dataValue(a, "assigned", "06"))}</td>` +
                     `<td class="num">${num(dataValue(a, "active_28d", "03"))}</td>` +
@@ -1082,7 +1085,7 @@ function renderAccount() {
         ? { retained: a.mau_retained, churned: a.mau_churned, added: a.mau_new } : null;
     const riskRows = profile ? profile.entries.map(entry => [H(entry.label), num(entry.value)]) : [];
     const history = [
-        `<section class="panel"><h3>Proxima weekly Copilot usage</h3><p>Source 23 · Salesforce account ${H(a.id)} · weekly, not added to account totals. Usage-side USD, not invoices.`
+        `<section class="panel" data-source="q23"><h3>Proxima weekly Copilot usage</h3><p>Source 23 · Salesforce account ${H(a.id)} · weekly, not added to account totals. Usage-side USD, not invoices.`
             + `${m.stale_sources?.["23"] ? ` Carried from ${H(m.stale_sources["23"])}.` : ""} ${H(a.proxima_weekly_warning || "")}</p>`
             + detailTable(["Week ending", "Tenant / stamp", "Licensed", "UBB users", "AI units", "Gross USD", "Billable USD"],
                 (a.proxima_weekly || []).map(p => [H(p.week), `${H(p.slug)} / ${H(p.stamp)}`, num(p.licensed), num(p.users),
@@ -1270,6 +1273,14 @@ function render() {
                 state.view === "impact" ? renderImpact() :
                     state.view === "changes" ? renderChanges() :
                         state.view === "notes" ? renderNotes() : renderDesk();
+    decorateEvidence(app, state.model, state.view === "impact" ? "impact" : "copilot-detail", state.selectedId);
+    for (const link of app.querySelectorAll('a[href^="#/data"]')) {
+        link.setAttribute("href", "/" + link.getAttribute("href"));
+        link.setAttribute("target", "_top");
+    }
+    const filterParams = new URLSearchParams(Object.entries({ ...state.filters, changeSeverity: state.changeSeverity,
+        changeKind: state.changeKind, changeQ: state.changeQ, impactQ: state.impactQ, page: state.page }).map(([k, v]) => [k, String(v).slice(0, 80)]));
+    history.replaceState(null, "", location.hash.split("?")[0] + "?" + filterParams);
     if (focus) {
         const input = app.querySelector(`[data-search="${focus.type}"]`);
         if (input) {
@@ -1396,7 +1407,8 @@ const VIEWS = ["desk", "accounts", "trends", "impact", "changes", "notes"];
 
 function notifyParentRoute() {
     if (!embedded || state.view === "impact") return;
-    parent.postMessage({ type: "pulse:route", view: state.view, account: state.selectedId }, location.origin);
+    parent.postMessage({ type: "pulse:route", view: state.view, account: state.selectedId,
+        filters: Object.fromEntries(new URLSearchParams(location.hash.split("?")[1] || "")) }, location.origin);
 }
 
 if (embedded) {
@@ -1498,10 +1510,13 @@ document.addEventListener("keydown", event => {
         document.querySelector("#account-search")?.focus();
     }
 });
+document.addEventListener("click", evidenceRowEvent);
+document.addEventListener("keydown", evidenceRowEvent);
 
 window.addEventListener("popstate", () => {
-    const account = location.hash.match(/^#\/account\/(.+)$/);
-    const enterprise = location.hash.match(/^#\/enterprise\/(.+)$/);
+    restoreUrlFilters();
+    const account = location.hash.split("?")[0].match(/^#\/account\/(.+)$/);
+    const enterprise = location.hash.split("?")[0].match(/^#\/enterprise\/(.+)$/);
     state.selectedId = null;
     state.selectedSlug = null;
     if (account && state.model?.accounts.some(a => a.id === decodeURIComponent(account[1]))) {
@@ -1510,13 +1525,35 @@ window.addEventListener("popstate", () => {
         state.selectedSlug = decodeURIComponent(enterprise[1]);
         state.view = "impact";
     } else {
-        state.view = VIEWS.find(view => location.hash === `#/${view}`) || "desk";
+        state.view = VIEWS.find(view => location.hash.split("?")[0] === `#/${view}`) || "desk";
     }
     render();
 });
 
-const initialAccount = location.hash.match(/^#\/account\/(.+)$/);
-const initialEnterprise = location.hash.match(/^#\/enterprise\/(.+)$/);
+function restoreUrlFilters() {
+    const params = new URLSearchParams(location.hash.split("?")[1] || "");
+    const text = (key, current) => params.get(key)?.slice(0, 80) ?? current;
+    const choice = (key, options, current) => {
+        const value = params.get(key);
+        return value === null ? current : options.find(option => option === value) ?? options[0];
+    };
+    const f = state.filters;
+    for (const key of ["q", "region", "surface", "model"]) f[key] = text(key, f[key]);
+    f.status = choice("status", ["all", ...Object.keys(STATUS_LABELS), "consuming", "risk", "spend"], f.status);
+    f.lane = choice("lane", ["all", ...Object.keys(LANE_LABELS)], f.lane);
+    f.health = choice("health", ["all", ...HEALTH_COLORS, "unscored"], f.health);
+    f.surfaceWindow = choice("surfaceWindow", ["28d", "7d"], f.surfaceWindow);
+    f.sort = choice("sort", ["queue", "name", "health_cat", "licenses", "assigned", "active_28d", "engaged28", "gross_7d", "renewal"], f.sort);
+    f.ascending = choice("ascending", ["true", "false"], String(f.ascending)) === "true";
+    state.changeSeverity = choice("changeSeverity", ["all", "bad", "warn", "good", "info"], state.changeSeverity);
+    state.changeKind = text("changeKind", state.changeKind);
+    state.changeQ = text("changeQ", state.changeQ);
+    state.impactQ = text("impactQ", state.impactQ);
+    state.page = Math.max(0, Math.min(10000, Math.trunc(Number(params.get("page"))) || 0));
+}
+restoreUrlFilters();
+const initialAccount = location.hash.split("?")[0].match(/^#\/account\/(.+)$/);
+const initialEnterprise = location.hash.split("?")[0].match(/^#\/enterprise\/(.+)$/);
 if (initialAccount) {
     try {
         state.selectedId = decodeURIComponent(initialAccount[1]);
@@ -1529,7 +1566,7 @@ if (initialAccount) {
     try { state.selectedSlug = decodeURIComponent(initialEnterprise[1]); state.view = "impact"; }
     catch { state.selectedSlug = null; }
 } else {
-    state.view = VIEWS.find(view => location.hash === `#/${view}`) || "desk";
+    state.view = VIEWS.find(view => location.hash.split("?")[0] === `#/${view}`) || "desk";
 }
 await Promise.all([loadModel(), updateStatus()]);
 const events = new EventSource("./events");

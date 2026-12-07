@@ -338,8 +338,8 @@ describe("model.mjs", () => {
         assert.deepEqual(summary.recent_changes.map(change => [change.account, change.product]), [["Gamma Tools", "GHE"], ["Alpha Widgets", "Copilot"]]);
         assert.deepEqual(summary.sources_needing_attention, [
             { source: "Metered feed", state: "Stale", as_of: "2026-10-20", notes: ["late <load>"] },
-            { source: "Volume feed", state: "Not refreshed today", as_of: "2026-10-24", notes: [] },
-            { source: "Health feed", state: "Not refreshed today", as_of: null, notes: [] },
+            { source: "Volume feed", state: "Collection failed", as_of: "2026-10-24", notes: [] },
+            { source: "Health feed", state: "Collection failed", as_of: null, notes: [] },
             { source: "Committer feed", state: "No data", as_of: null, notes: [] },
         ]);
         assert.deepEqual(summary.products.ghe.contracted_seats, { value: 100, as_of: "2026-10-27", change: -5, change_since: "2026-10-20" });
@@ -435,9 +435,9 @@ describe("views.mjs", () => {
         const model = syntheticModel();
         const notice = view => renderNotices(model, { view, now: NOW });
         const wrap = list => `<div class="notice warning" role="status"><p>Some data is not current. ${list} <a href="#/data" data-view="data">See data sources</a></p></div>`;
-        assert.equal(notice("overview"), wrap("Stale: Metered feed. Not refreshed today: Volume feed, Health feed. No data: Committer feed."));
-        assert.equal(notice("ghe"), wrap("Stale: Metered feed. Not refreshed today: Volume feed."));
-        assert.equal(notice("copilot"), wrap("Not refreshed today: Health feed."));
+        assert.equal(notice("overview"), wrap("Stale: Metered feed. Collection failed: Volume feed, Health feed. No data: Committer feed."));
+        assert.equal(notice("ghe"), wrap("Stale: Metered feed. Collection failed: Volume feed."));
+        assert.equal(notice("copilot"), wrap("Collection failed: Health feed."));
         assert.equal(notice("ghas"), wrap("No data: Committer feed."));
         assert.equal(notice("signals"), "");
         assert.equal(notice("data"), "");
@@ -652,16 +652,16 @@ describe("Python engine → canvas contract", { skip: NO_PYTHON }, () => {
         const html = renderNotices(model, { view: "overview", now: NOW });
         assert.equal(occurrences(html, "Some data is not current."), 1);
         const unhealthy = model.sources.filter(source => source.state !== "ok");
-        assert.ok(unhealthy.some(source => source.state === "failed"));
+        assert.ok(unhealthy.some(source => source.state === "skipped"));
         for (const label of new Set(unhealthy.map(source => SOURCE_STATES[source.state]))) assert.equal(occurrences(html, `${label}:`), 1, label);
         for (const source of unhealthy) assert.equal(occurrences(html, esc(source.label)), 1, source.label);
     });
 
     test("product tabs warn only about the feeds behind them", () => {
         const notice = view => renderNotices(model, { view, now: NOW });
-        assert.ok(notice("copilot").includes("Some data is not current. Not refreshed today: Copilot health, Copilot seats. <a"));
-        assert.ok(notice("ghe").includes("Some data is not current. Not refreshed today: GHE metered users, GHE billable users. <a"));
-        assert.ok(notice("ghas").includes("Some data is not current. Not refreshed today: GHAS committers. <a"));
+        assert.ok(notice("copilot").includes("Some data is not current. Skipped: Copilot health, Copilot seats. <a"));
+        assert.ok(notice("ghe").includes("Some data is not current. Skipped: GHE metered users, GHE billable users. <a"));
+        assert.ok(notice("ghas").includes("Some data is not current. Skipped: GHAS committers. <a"));
         assert.ok(notice("overview").includes("Account attributes"));
         for (const view of ["copilot", "ghe", "ghas", "signals", "data"]) assert.ok(!notice(view).includes("Account attributes"), view);
         assert.ok(!notice("signals").includes("Some data is not current."));

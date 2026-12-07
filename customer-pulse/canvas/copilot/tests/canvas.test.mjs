@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-    accountPlays, accountStatus, adoptionTotals, contractMovement, dataCaveats, getQueue, hasSurfaceSignal,
+    LANES, accountPlays, accountStatus, adoptionTotals, contractMovement, dataCaveats, getQueue, hasSources, hasSurfaceSignal,
     integrityIssues, isNewMetric, queueByLane, riskProfile, summarize, usageMovement, validateModel,
 } from "../insights.mjs";
 import {
@@ -54,6 +54,46 @@ function fixture(accounts = []) {
         missing_sources: [], asof: { "02": "2030-01-06", "03": "2030-01-06", "06": "2030-01-04" }, changes: [],
     };
 }
+
+async function renderSharedAccounts(params, accounts) {
+    const source = await readFile(new URL("../app.js", import.meta.url), "utf8");
+    const element = { classList: { toggle() {} }, querySelectorAll: () => [] };
+    const location = { hash: `#/accounts?${new URLSearchParams(params)}`, search: "" };
+    const context = vm.createContext({
+        URLSearchParams, location, history: { replaceState(_state, _title, hash) { location.hash = hash; } },
+        document: { body: element, querySelector: () => element, addEventListener() {} }, window: { addEventListener() {} },
+        LANES, accountStatus, getQueue, hasSources, hasSurfaceSignal, evidenceRowEvent() {}, decorateEvidence() {},
+        model: fixture(accounts),
+    });
+    // Run the actual route initializer and renderer, but supply a fixture instead of starting the network bootstrap.
+    vm.runInContext(source.slice(source.indexOf("const app ="), source.indexOf("await Promise.all([loadModel()"))
+        + "\nstate.model = model; render();", context);
+    return { html: element.innerHTML, filters: new URLSearchParams(location.hash.split("?")[1]) };
+}
+
+test("a shared accounts route retains supported choices and quoted search text after rendering", async () => {
+    const name = 'Synthetic "R&D"';
+    const params = { q: name, region: "North & West", surface: "IDE", model: "Model A", surfaceWindow: "7d",
+        health: "Green", status: "active", sort: "name", ascending: "false",
+        changeSeverity: "warn", changeKind: "usage_shift", changeQ: "Weekly & monthly", impactQ: "Model A" };
+    const { html, filters } = await renderSharedAccounts(params, [account(name, { region: params.region,
+        integrations: [{ surface: params.surface, l7: 1 }], models: [{ model: params.model, l28: 1 }] })]);
+    for (const [key, value] of Object.entries(params)) assert.equal(filters.get(key), value, key);
+    assert.match(html, /value="Synthetic &quot;R&amp;D&quot;"/);
+    assert.match(html, /class="health Green">Green</);
+});
+
+test("unknown URL choices fall back without promoting unexpected health labels to CSS classes", async () => {
+    const { html, filters } = await renderSharedAccounts({ sort: "missing column", health: "Blue", lane: "later",
+        status: "archived", surfaceWindow: "9d", ascending: "sometimes", changeSeverity: "unknown", ignored: "other",
+        impactQ: "a".repeat(81) }, [account("Synthetic One", { health_cat: "Needs review & verification" })]);
+    for (const [key, value] of Object.entries({ sort: "queue", health: "all", lane: "all", status: "all",
+        surfaceWindow: "28d", ascending: "true", changeSeverity: "all", impactQ: "a".repeat(80) })) {
+        assert.equal(filters.get(key), value, key);
+    }
+    assert.equal(filters.has("ignored"), false);
+    assert.match(html, /class="health">Needs review &amp; verification</);
+});
 
 test("three-cell strips share full-width responsive layout without orphan cells or touching strips", async () => {
     const source = await readFile(new URL("../app.js", import.meta.url), "utf8");

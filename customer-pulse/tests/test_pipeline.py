@@ -450,11 +450,12 @@ class DigestTest(fx.HomeCase):
         left = next(e for e in m2["events"] if e["kind"] == "left_book")
         self.assertEqual(left["account_name"], "Driftwood Ceramics")
         feeds = {f["feed"]: f["state"] for f in m2["sources"]}
-        self.assertEqual((feeds["book"], feeds["contracts"], feeds["ghas"]), ("ok", "ok", "failed"))
+        self.assertEqual((feeds["book"], feeds["contracts"], feeds["ghas"]), ("ok", "ok", "skipped"))
         body3, meta3 = digest.build_digest(m2, self.cfg(), today=fx.DAY2)
         self.assertEqual(meta3["subject"], "Customer Pulse · 2026-10-27 · 0 high · data issues")
         self.assertIn("+20 GHE contracted seats", body3["message"]["body"]["content"])
-        self.assertTrue(digest.needs_send(meta3))
+        self.assertFalse(digest.needs_send(meta3))
+        self.assertIn("SEND BLOCKED", body3["message"]["body"]["content"])
 
     def test_actioned_state_suppresses_new(self):
         first = self.m["actions"][0]

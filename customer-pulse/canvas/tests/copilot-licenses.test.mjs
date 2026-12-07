@@ -59,6 +59,7 @@ test("Account 360 shows regional source weeks without adding them to rolling acc
     assert.equal(data.aiuTrend.points.at(-1)[1], 10);
     const html = renderView(model, { view: "account360", subview: "copilot", account: "a", copilotLicenses: data });
     assert.match(html, /Proxima weekly Copilot usage/);
+    assert.match(html, /data-source="q23"/);
     assert.match(html, /tenant&lt;one&gt;/);
     assert.match(html, /Not added to q07/);
     assert.match(html, /region-a/);
@@ -201,11 +202,12 @@ test("child navigation preserves the connected frame while replacing the parent 
 test("embedded route notification runs even when no search field has focus", () => {
     const source = readFileSync(new URL("../copilot/app.js", import.meta.url), "utf8");
     let notified = 0;
-    const app = {};
+    const app = { querySelectorAll: () => [] };
     vm.runInNewContext(source.slice(source.indexOf("function render()"), source.indexOf("async function loadModel()")) + "\nrender();",
         { state: { model: {}, view: "desk" }, document: { activeElement: null }, app,
             renderHeader() {}, renderNotices() {}, renderDesk: () => "Synthetic desk",
-            notifyParentRoute: () => { notified++; }, chartId: 0 });
+            notifyParentRoute: () => { notified++; }, chartId: 0, decorateEvidence() {},
+            history: { replaceState() {} }, location: { hash: "#/desk" }, URLSearchParams });
     assert.equal(app.innerHTML, "Synthetic desk");
     assert.equal(notified, 1);
 });

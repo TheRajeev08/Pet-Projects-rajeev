@@ -11,8 +11,8 @@ import re
 import secrets
 from urllib.parse import quote
 
-from . import collect, paths, residency, sources
-from .seller_queries import FEEDS, LABELS, render
+from . import collect, paths, residency, sources, registry, ledger
+from .seller_queries import FEEDS, LABELS, SLAS, render
 from .util import atomic_write_json, decode_dynamic, iso_now, num, read_json
 
 STATES = {"ok", "no_rows", "not_connected", "not_authorized", "failed", "partial", "stale"}
@@ -60,8 +60,9 @@ def coverage(feed, entry, today):
     observed = entry.get("as_of")
     collected = entry.get("collected_at", "")[:10] or None
     # Monthly facts legitimately describe a closed month. Collection freshness is separate.
-    limit = 45 if feed in ("invoices", "model_cost", "selfserve", "mrr") else 7
-    reference = collected if feed in ("invoices", "model_cost", "tech_stack") else observed or collected
+    contract = registry.get("seller." + feed)
+    limit = SLAS[feed]
+    reference = collected if contract.get("freshness_basis") == "collection" else observed or collected
     if state in ("ok", "no_rows") and reference and (dt.date.fromisoformat(today) - dt.date.fromisoformat(reference)).days > limit:
         state = "stale"
     reason = entry.get("reason")
@@ -72,6 +73,7 @@ def coverage(feed, entry, today):
         if FEEDS.get(feed, (None,))[0] == "gainsight":
             reason += " Activity may be recorded on another CO-covered hierarchy account."
     return {"source": source_name(feed), "state": state, "as_of": observed, "collected_at": collected,
+            "sla_days": limit, "last_good": observed or collected,
             "reason": reason, "rows": len(entry.get("rows") or []), "readiness": "Internal feed",
             **({"coverage": entry["coverage"]} if "coverage" in entry else {})}
 
@@ -214,7 +216,7 @@ def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False,
                     continue
                 collected = (entry.get("collected_at") or "")[:10]
                 if (entry.get("state") != "ok" or not collected
-                        or (dt.date.fromisoformat(today) - dt.date.fromisoformat(collected)).days >= 7):
+                        or (dt.date.fromisoformat(today) - dt.date.fromisoformat(collected)).days >= SLAS["github_accounts"]):
                     mapping_only.append(aid)
     elif not account_id and group in ("budgets", "mail"):
         accounts = _activity_cohort(accounts, today)
@@ -275,6 +277,11 @@ def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False,
               **({"mapping_only": mapping_only} if mapping_only else {}),
               "note": "Read-only. Prefer Salesforce CLI for contacts. Run exact arguments, then seller-collect. No email bodies. No customer-admin reports."}
     atomic_write_json(plan_path(group), result, indent=2)
+    scheduled = {t["feed"] for t in tasks}
+    ledger.start(result, sorted("seller." + feed for feed in scheduled))
+    for feed in {s["feed"] for s in skipped} - scheduled:
+        reasons = sorted({s["reason"] for s in skipped if s["feed"] == feed})
+        ledger.record(result, ["seller." + feed], "skipped", reason="; ".join(reasons))
     return result
 
 
@@ -487,16 +494,26 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
     statuses = statuses or {}
     if any(key not in tasks or val not in STATES - {"ok", "no_rows"} for key, val in statuses.items()):
         raise ValueError("Status must reference a planned task and a failure/coverage state")
-    results = results if results is not None else collect.tool_results(
-        collect.iter_events(collect.events_path(session), collect._parse_ts(planned["started_at"])))
+    def matches(task, tool, args):
+        if task["feed"] == "proxima_licensing":
+            return args == task["args"] and tool in ("get_licensing_summary", "revenue-mcp-server-get_licensing_summary")
+        return args == task["args"] and tool.endswith(task["tool"])
+
+    attempts = {}
+    if results is None:
+        events = list(collect.iter_events(collect.events_path(session), collect._parse_ts(planned["started_at"])))
+        for tool, args, state in collect.call_attempts(events):
+            for key, task in tasks.items():
+                if matches(task, tool, args):
+                    attempts[key] = state
+        results = collect.tool_results(events)
     found, errors = {}, {}
+    errors.update({key: "Tool execution failed; previous rows retained" for key, state in attempts.items() if state == "failed"})
     for timestamp, tool, args, result in results:
         if collect._parse_ts(timestamp) is None or collect._parse_ts(timestamp) < collect._parse_ts(planned["started_at"]):
             continue
         for key, task in tasks.items():
-            if not tool.endswith(task["tool"]) or args != task["args"]:
-                continue
-            if task["feed"] == "proxima_licensing" and tool not in ("get_licensing_summary", "revenue-mcp-server-get_licensing_summary"):
+            if not matches(task, tool, args):
                 continue
             try:
                 if task["feed"] == "proxima_licensing" and collect._parse_ts(timestamp).astimezone().date().isoformat() != planned["date"]:
@@ -516,6 +533,7 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
             else:
                 try:
                     found[key] = decode(task, result)
+                    errors.pop(key, None)
                 except ValueError as exc:
                     errors[key] = str(exc)
     doc = load()
@@ -540,13 +558,16 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
         previous = doc["accounts"].setdefault(aid, {}).get(feed) or {}
         missing = [key for key in keys if key not in found or key in statuses or key in errors]
         if missing:
-            state = next((statuses[key] for key in missing if key in statuses), "failed")
+            state = next((statuses[key] for key in missing if key in statuses),
+                         "failed" if any(key in errors for key in missing) else
+                         "attempted" if any(key in attempts for key in missing) else "planned")
             reason = next((errors[key] for key in missing if key in errors), "Collection incomplete; previous rows retained with their original date.")
-            doc["accounts"][aid][feed] = {**previous, "state": state, "reason": reason, "attempted_at": iso_now()}
+            doc["accounts"][aid][feed] = {**previous, "state": state, "reason": reason,
+                                         **({"attempted_at": iso_now()} if state != "planned" else {})}
             if feed == "proxima_licensing" and len(missing) < len(keys):
                 rows = {r["id"]: r for r in previous.get("rows", [])}
                 rows.update((r["id"], r) for key in keys if key not in missing for r in found[key][aid]["rows"])
-                doc["accounts"][aid][feed].update(state="partial", rows=list(rows.values()),
+                doc["accounts"][aid][feed].update(state="partial", rows=list(rows.values()), attempted_at=iso_now(),
                     reason=f"{len(missing)} of {len(keys)} tenant reads unavailable. {reason}")
             continue
         rows = [r for key in keys for r in found[key][aid]["rows"]]
@@ -562,9 +583,19 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
         prior = feeds.get(skipped["feed"], {}) if skipped.get("state") != "not_applicable" else {}
         feeds[skipped["feed"]] = {**prior, "state": skipped.get("state", "partial"), "reason": skipped["reason"]}
     atomic_write_json(store_path(), doc)
-    collected = len(found.keys() - statuses.keys())
+    for feed in {t["feed"] for t in tasks.values()}:
+        keys = [key for key, t in tasks.items() if t["feed"] == feed]
+        complete = all(key in found and key not in statuses and key not in errors for key in keys)
+        failed = any(key in statuses or key in errors for key in keys)
+        entries = [doc["accounts"].get(aid, {}).get(feed, {}) for aid in {aid for key in keys for aid in tasks[key]["account_ids"]}]
+        ledger.record(planned, ["seller." + feed], "collected" if complete else "failed" if failed else
+                      "attempted" if any(key in attempts or key in found for key in keys) else "planned",
+                      as_of=max((e.get("as_of") or "" for e in entries), default="") or None,
+                      rows=sum(len(e.get("rows", [])) for e in entries) if complete else None,
+                      reason=None if complete else "Some planned tasks have not returned usable results")
+    collected = len(found.keys() - statuses.keys() - errors.keys())
     return {"tasks": len(tasks), "collected": collected, "missing": len(tasks) - collected, "errors": errors,
-            "coverage_states": {state: sum(1 for a in doc["accounts"].values() for e in a.values() if e.get("state") == state) for state in STATES | {"not_applicable"}}}
+            "coverage_states": {state: sum(1 for a in doc["accounts"].values() for e in a.values() if e.get("state") == state) for state in STATES | {"planned", "attempted", "not_applicable"}}}
 
 
 def ready_fields(account, other, dashboard):

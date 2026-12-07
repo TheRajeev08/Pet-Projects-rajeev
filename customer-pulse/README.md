@@ -23,7 +23,7 @@ A daily automation refreshes the data, emails you a short digest of what is new,
 | **Pipeline & renewals** | Monthly renewals, license opportunities, revenue retention, budgets and renewal risk alongside health, usage and support. |
 | **Signals** | Evidence-backed Gong, public-web and optional ZoomInfo signals, plus read-only Gainsight risks and urgent/high support escalations with coverage dates. Existing local actions remain separate. |
 | **Recommendations** | Existing live Salesforce Account Recommender evidence; exact duplicate signal evidence is collapsed without fuzzy product matching. |
-| **Data** | Accounts-by-source coverage, dates, collection failures and unavailable connections, plus existing detection rules and thresholds. |
+| **Data** | Versioned source registry, per-run execution ledger, source evidence, account/source coverage, dates, failures and unavailable connections, plus detection rules and thresholds. |
 
 Each product tab also lists that product's actions and seat changes. Click any account to open its detail panel: seats by product and type, its actions, its seat changes over the history window, Copilot health and usage, and account context such as billing and support.
 
@@ -81,6 +81,59 @@ uses synthetic fixtures/private homes, never the installed extension or live raw
 model, snapshot or action-state files.
 
 ## How it works
+
+### Source contracts and freshness
+
+[`canvas/sources.json`](canvas/sources.json) is the shared v1 contract for both dashboards,
+bundled inside the canvas so standalone installation does not need a repository checkout. Defaults
+are resolved in this order: global, group, feed. Each feed declares its system,
+query/collector, maintainer, grain/key, cadence, measurement and collection SLAs,
+fallback, PII class, criticality and consumers. All existing p01-p06 and q01-q23
+query files are checked against it; adding a query without a declaration fails
+the inventory check. Regional usage requires a source surrogate and explicit stamp;
+licensing snapshots require a verified inventory link and the returned canonical slug
+and stamp. Legacy enterprise packets without stamp-scoped attribution are withheld.
+
+Run ledgers live privately in `CP_HOME/state/ledger/` and the Copilot data directory's
+`ledger/`. They distinguish planned-but-unexecuted, attempted, collected, failed
+and skipped; feeds outside a run's scope are explicitly not scheduled. Validated
+measurement dates are persisted separately from collection times. The Data page
+shows the latest planned attempt and history, without allowing an unrelated skipped
+run to hide a failure. Legacy or external collectors without run evidence remain
+unrecorded/not scheduled, never inferred successful from the existence of rows.
+
+Before building, offline query smoke checks catch malformed delimiters and the
+known reserved `latest` / bare `kind` identifiers. They are **not a Kusto/Salesforce
+compiler** and cannot validate remote tables, permissions or semantics. Additional
+checks reject null keys, conflicting attribution (including packed q21 rows) and
+row counts below 50% of a prior collection of at least ten rows. Critical quality
+failures retain the previous dashboard; optional malformed feeds are withheld
+with warnings. For q23, invalid tenants are withheld individually; a source-wide
+row-count drop still withholds the feed. Copilot writes its dated quality result before publishing, so an
+unresolved failed Copilot build also blocks Pulse's build/send path until a
+successful quality result replaces it.
+
+Digest generation lists critical missing/failed/stale Pulse feeds and quality
+failures in a **SEND BLOCKED** header. `needs_send` is false and even forced
+`mark-sent` refuses such a digest. Optional failures remain warnings. This does
+not change schedules or send mail; the runbook still owns the sending decision.
+
+### Seller brief and source drill-downs
+
+Account 360 Summary leads with the account/renewal/team/risk/action, then 7/30-day
+changes, commercial context, products, signals, people/activity, whitespace and
+coverage. All stored account fields remain in expandable evidence sections.
+Unknown values stay unavailable, and enterprise evidence uses only unique confirmed
+Salesforce mappings. **Printable one-page meeting prep** opens a read-only HTML
+summary; long text and activity lists are abbreviated there, with the full evidence
+retained in Account 360.
+
+Tiles and sections label source dates and SLA state, including mixed dates and
+last-good readings. Metric links lead to normalized stored rows, account context
+and retained source links; they never run a live query. Seller chart points carry
+their date/product/account into the source explorer. Observational charts without
+an exact point drill are explicitly read-only, with exact-value/source links.
+Search, sort and supported filters are encoded in the URL for reload/share/back.
 
 ```mermaid
 flowchart LR
@@ -168,10 +221,23 @@ ZoomInfo is **Not connected** until enabled and connected separately. Enrichment
 
 ## Tests
 
+From the repository root, pin both data roots away from real customer files:
+
 ```bash
-cd customer-pulse && python3 -m unittest discover -s tests
-node --test customer-pulse/canvas/tests/
+export CP_HOME="$PWD/.synthetic-test-home/pulse"
+export CCD_HOME="$PWD/.synthetic-test-home/copilot"
+(cd customer-pulse && python3 -m unittest discover -s tests)
+(cd copilot-consumption-dashboard && python3 -m unittest discover -s tests)
+node --test customer-pulse/canvas/tests/ customer-pulse/canvas/copilot/tests/
+node copilot-consumption-dashboard/tests/test_ask_engine.js
 ```
+
+The canvas suite includes a real headless-Chrome crawl at 390px and 1440px with a
+temporary browser profile and synthetic model roots. It visits all primary routes
+and Account 360 tabs, clicks metric/row/point targets or checks explicit read-only
+affordances, checks reloadable filters and document overflow, and prints the meeting
+prep to verify one A4 page. Chrome must already be installed (`CHROME_BIN` overrides
+the platform default); no browser package or download is required.
 
 ## Signals classification
 

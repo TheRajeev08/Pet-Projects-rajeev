@@ -16,9 +16,12 @@ import json
 import os
 import re
 import sys
+import secrets
 
 from paths import ROOT, data_dir, load_config
 import recommendations
+from source_contracts import registry, ledger, quality, atomic_write_json, read_json, proxima_weeks
+from pulse.collect import query_attempts, _parse_ts
 
 QDIR = os.path.join(ROOT, "queries")
 DATA = data_dir()
@@ -44,6 +47,13 @@ def queries():
             text = f.read()
         text = (text.replace("{{OWNED_DOTCOM}}", owned_dotcom).replace("{{OWNER_ID}}", cfg["owner_sfdc_id"])
                     .replace("{{OWNER_NAME}}", cfg["owner_name"])).strip()
+        errors = quality.syntax_issues(text, "soql" if name.endswith(".soql") else "kql")
+        if errors:
+            raise ValueError(f"{name}: {'; '.join(errors)}")
+        run = read_json(os.path.join(DATA, "active_run.json"))
+        if run and name.endswith(".kql"):
+            first, rest = text.split("\n", 1)
+            text = f"{first} run:{run['run_id']}\n{rest}"
         if name.endswith(".soql"):
             out.append({"qid": qid, "name": name, "tool": "query_salesforce", "db": None, "query": text})
         else:
@@ -59,7 +69,13 @@ def norm(s):
 
 
 def cmd_render(_):
-    for q in queries():
+    now = dt.datetime.now(dt.timezone.utc)
+    run = {"run_id": secrets.token_hex(8), "date": now.astimezone().date().isoformat(),
+           "started_at": now.isoformat(), "session": os.environ.get("COPILOT_AGENT_SESSION_ID")}
+    atomic_write_json(os.path.join(DATA, "active_run.json"), run)
+    qs = queries()
+    ledger.start(run, [f for q in qs for f in ledger.for_query(q["qid"], "copilot")], os.path.join(DATA, "ledger"))
+    for q in qs:
         hdr = f"=== {q['qid']} · {q['tool']}" + (f" · database={q['db']}" if q["db"] else "") + " ==="
         print(hdr)
         print(q["query"])
@@ -172,11 +188,27 @@ def tool_results(events):
 
 def cmd_collect(args):
     qs = queries()
+    day = args.date or dt.date.today().isoformat()
+    run = read_json(os.path.join(DATA, "active_run.json")) or {
+        "run_id": re.sub(r"[^A-Za-z0-9._-]", "_", f"{day}-{args.session or 'manual'}"),
+        "date": day, "started_at": day + "T00:00:00+00:00"}
+    if run["date"] != day or (run.get("session") and run["session"] != (args.session or os.environ.get("COPILOT_AGENT_SESSION_ID"))):
+        raise ValueError("Render a new Copilot run in this session for the requested date")
+    events = list(iter_events(args.session))
+    # Keep starts for pairing, but never accept an older completion as today's collection.
+    started_at = _parse_ts(run["started_at"])
+    if started_at is None:
+        raise ValueError("Active run has an invalid start timestamp")
+    events = [e for e in events if not e.get("timestamp") or (
+        _parse_ts(e["timestamp"]) is not None and _parse_ts(e["timestamp"]) >= started_at)]
+    attempts = query_attempts(qs, events)
     by_kql = {q["qid"]: q for q in qs if q["tool"] == "query_kusto"}
     by_soql = {norm(q["query"]): q for q in qs if q["tool"] == "query_salesforce"}
     found, impact, settings = {}, {}, {}
     recommendation_feed = None
-    for timestamp, tool, args_in, result in tool_results(iter_events(args.session)):
+    for timestamp, tool, args_in, result in tool_results(events):
+        if _parse_ts(timestamp) is None or _parse_ts(timestamp) < started_at:
+            continue
         qtext = args_in.get("query", "")
         feed = enterprise_feed(tool, args_in)
         if feed:
@@ -202,16 +234,21 @@ def cmd_collect(args):
         if q["tool"] == "query_kusto":
             if not isinstance(result.get("columns"), list) or not isinstance(result.get("rows"), list):
                 print(f"WARNING {q['qid']}: invalid Kusto result; not collected")
+                attempts[q["qid"]] = "failed"
                 continue
             if len(result["rows"]) >= 1000:
                 print(f"WARNING {q['qid']}: hit 1000-row cap; not collected")
+                attempts[q["qid"]] = "failed"
                 continue
-        found[q["qid"]] = {"collected_from": timestamp, "query_file": q["name"], "result": result}
+        if q["tool"] == "query_salesforce" and (not isinstance(result.get("records"), list) or result.get("done") is False
+                or result.get("totalSize", len(result["records"])) != len(result["records"])):
+            attempts[q["qid"]] = "failed"
+            continue
+        found[q["qid"]] = {"run_id": run["run_id"], "collected_from": timestamp, "query_file": q["name"], "result": result}
         if q["qid"] in SCOPED_QUERIES:
             found[q["qid"]]["identity_contract"] = "stamp-scoped-v1"
 
     missing = [q["qid"] for q in qs if q["qid"] not in found]
-    day = args.date or dt.date.today().isoformat()
     out = os.path.join(DATA, "raw", day)
     os.makedirs(out, exist_ok=True)
     for qid, payload in found.items():
@@ -226,14 +263,30 @@ def cmd_collect(args):
               ("; WARNING: possible truncation at the limit" if count >= recommendations.LIMIT else ""))
     else:
         print("Salesforce recommendations not found in this session; feed remains unknown or carried forward.")
-    # A query collected earlier today is not missing; this keeps the Impact step re-runnable.
+    # Keep reruns incremental without admitting a packet from another contract or run.
     def already_collected(qid):
-        path = os.path.join(out, f"{qid}.json")
-        if not os.path.exists(path):
-            return False
-        with open(path) as f:
-            return scope_verified(qid, json.load(f))
+        payload = read_json(os.path.join(out, f"{qid}.json")) or {}
+        return payload.get("run_id") == run["run_id"] and scope_verified(qid, payload)
     missing = [qid for qid in missing if not already_collected(qid)]
+    ledger_folder = os.path.join(DATA, "ledger")
+    ledger.start(run, [f for q in qs for f in ledger.for_query(q["qid"], "copilot")], ledger_folder)
+    for q in qs:
+        state = attempts.get(q["qid"], "planned") if q["qid"] in missing else "collected"
+        payload = read_json(os.path.join(out, f"{q['qid']}.json")) if state == "collected" else {}
+        if state == "collected" and q["qid"] == "23":
+            weekly, _ = proxima_weeks(payload["result"]["rows"])
+            as_of = max((p["week"] for points in weekly.values() for p in points), default=None)
+        else:
+            as_of = quality.measurement_date(payload)
+        ledger.record(run, ledger.for_query(q["qid"], "copilot"), state, folder=ledger_folder,
+                      as_of=as_of, collected_at=payload.get("collected_from"),
+                      rows=len(quality.dated_rows(payload)) if state == "collected" else None,
+                      reason=None if state == "collected" else "No usable completed result for this run")
+    atomic_write_json(os.path.join(DATA, "active_run.json"), run)
+    for feed, collected in (("impact", impact), ("settings", settings), ("recommendations", recommendation_feed)):
+        if collected:
+            ledger.record(run, [feed], "collected", folder=ledger_folder, rows=len(collected),
+                          collected_at=run["date"], reason="Incremental collection; account coverage is shown separately")
 
     for name, bucket in (("impact", impact), ("settings", settings)):
         if not bucket:
@@ -261,13 +314,14 @@ def owned_slugs(day=None):
     days = sorted(d for d in os.listdir(base)) if os.path.isdir(base) else []
     if day:
         days = [d for d in days if d <= day]
+    run = read_json(os.path.join(DATA, "active_run.json"))
     for d in reversed(days):
         path = os.path.join(base, d, "13.json")
         if not os.path.exists(path):
             continue
         with open(path) as f:
             payload = json.load(f)
-            if not scope_verified("13", payload):
+            if not scope_verified("13", payload) or (run and run["date"] == d and payload.get("run_id") != run["run_id"]):
                 return []
             rows = (payload.get("result") or {}).get("rows") or []
         return [r["slug"] for r in rows if r.get("slug")]

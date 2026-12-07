@@ -147,7 +147,7 @@ test("signal source statuses show Not connected, freshness and escaped notes", (
         { feed: "signals_web", label: "Web", state: "ok", as_of: model.date, messages: [] },
         { feed: "signals_zoominfo", label: "ZoomInfo", state: "failed", messages: [] });
     const html = feed(model);
-    for (const text of ["Gong", "Web", "ZoomInfo", "Not connected", "Current", "Not refreshed today", "As of Oct 27", "Connect &lt;source&gt;"]) {
+    for (const text of ["Gong", "Web", "ZoomInfo", "Not connected", "Current", "Collection failed", "As of Oct 27", "Connect &lt;source&gt;"]) {
         assert.ok(html.includes(text), text);
     }
     assert.match(renderView(model, { view: "data" }), /Not connected/);
@@ -295,6 +295,7 @@ function browserHarness(fetch) {
     const source = fs.readFileSync(path.join(CANVAS, "app.js"), "utf8").replace(/^import .*;\n/gm, "").split("// Boot ")[0];
     const context = vm.createContext({
         ...modelHelpers, fetch, HTMLSelectElement: Select, HTMLInputElement: class {}, CSS: { escape: value => value },
+        evidenceRowEvent() {}, URLSearchParams, history: { state: null, replaceState() {} }, location: { hash: "" },
         setTimeout: () => 0, clearTimeout: () => {},
         MutationObserver: class { observe() {} }, matchMedia: () => ({ addEventListener() {} }),
         window: { addEventListener() {} },

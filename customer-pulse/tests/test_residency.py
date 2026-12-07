@@ -5,7 +5,7 @@ import os
 from unittest.mock import patch
 
 import fixtures as fx
-from pulse import collect, digest, model, paths, residency, seller
+from pulse import collect, digest, ledger, model, paths, residency, seller
 from pulse.util import atomic_write_json, read_json
 
 A, B = "001XXXXXXXXXXXXAAA", "001XXXXXXXXXXXXBBB"
@@ -47,6 +47,7 @@ class ResidencyTests(fx.HomeCase):
         t, = plan["tasks"]
         self.assertEqual((t["account_ids"], t["tool"], t["args"]), ([A], "get_licensing_summary", LINK))
         self.assertEqual(plan["skipped"][0]["state"], "not_applicable")
+        self.assertEqual(ledger.load(plan["run_id"])["feeds"]["seller.proxima_licensing"]["state"], "planned")
         self.assertEqual(self.plan(resume=True), plan)
         log = os.path.join(self.home, "events.jsonl")
         with open(log, "w") as f:
@@ -137,11 +138,19 @@ class ResidencyTests(fx.HomeCase):
         self.inventory([LINK, {**LINK, "slug": "tenant-two"}], [])
         plan = self.plan(account_id=A)
         t, missing = plan["tasks"]
+        seller.collect_plan(self.cfg(), "licensing", "test", results=[], use_sf=False)
+        self.assertNotIn("attempted_at", seller.load()["accounts"][A]["proxima_licensing"])
+        success = (plan["started_at"], t["tool"], t["args"], summary())
+        seller.collect_plan(self.cfg(), "licensing", "test", results=[success], use_sf=False)
+        self.assertEqual(ledger.load(plan["run_id"])["feeds"]["seller.proxima_licensing"]["state"], "attempted")
         report = seller.collect_plan(self.cfg(), "licensing", "test", {missing["id"]: "not_authorized"},
-                                    [(plan["started_at"], t["tool"], t["args"], summary())], use_sf=False)
+                                    [success, (plan["started_at"], missing["tool"], missing["args"],
+                                               {**summary(), "slug": "tenant-two"})], use_sf=False)
         self.assertEqual((report["collected"], report["missing"]), (1, 1))
         feed = seller.load()["accounts"][A]["proxima_licensing"]
         self.assertEqual((feed["state"], [r["slug"] for r in feed["rows"]]), ("partial", ["tenant"]))
+        self.assertEqual(ledger.load(plan["run_id"])["feeds"]["seller.proxima_licensing"]["state"], "failed")
+        self.assertEqual(len(read_json(os.path.join(paths.history_dir(self.cfg()), "proxima", self.day + ".json"))[A]), 1)
         self.inventory([], [LINK])
         with self.assertRaisesRegex(ValueError, "inventory changed"):
             seller.collect_plan(self.cfg(), "licensing", "test", results=[], use_sf=False)
@@ -164,9 +173,11 @@ class ResidencyTests(fx.HomeCase):
         for group in ("budgets", "mail"):
             self.assertNotIn(aid, seller.plan(m, self.cfg(), self.day, group)["accounts"])
         def revalidate(links):
-            rows = [(activity["started_at"], extra["tool"], extra["args"], {"Id": aid, "github_accounts": links})]
+            rows = [(activity["started_at"], t["tool"], t["args"], {"Id": t["args"]["account_id"],
+                     "github_accounts": links if t == extra else []}) for t in activity["tasks"] if t["feed"] == "github_accounts"]
             seller.collect_plan(self.cfg(), "activity", "test", results=rows, use_sf=False)
         revalidate([LINK])
+        self.assertEqual(ledger.load(activity["run_id"])["feeds"]["seller.github_accounts"]["rows"], 1)
         licensing = self.plan()
         self.assertEqual([(t["account_ids"], t["args"]) for t in licensing["tasks"]], [([aid], LINK)])
         self.collect(licensing, summary())

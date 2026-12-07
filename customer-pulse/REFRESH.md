@@ -67,7 +67,16 @@ through the final build. If commands run in separate shells, set it in each shel
    - **"row cap"**: don't retry. Report it, because the query needs splitting.
    - **Anything else missing**: run those queries verbatim once more, then run `collect` again.
 
-   If a query is still missing, carry on. The build marks that feed as failed and the email says so.
+   If a query is still missing, carry on to the build/status decision. The run ledger
+   distinguishes an unexecuted plan from an attempted failure. Critical missing,
+   failed or stale feeds block the digest send decision; do not send a digest whose
+   metadata has `send_blocked` set or `needs_send` false. The body lists blockers
+   under **SEND BLOCKED**. Quality failures retain the previous dashboard.
+
+   Source definitions and SLAs are in `customer-pulse/canvas/sources.json`. Inspect Data's
+   run ledger and measurement dates, not just the build timestamp. Offline syntax,
+   key/conflict and large-row-drop gates run before publication; smoke checks do
+   not replace upstream schema/permission verification.
 
 4. **Collect evidence-backed signals (non-blocking)**
    ```bash

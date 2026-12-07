@@ -9,3 +9,5 @@ import "./recommendations.test.mjs";
 import "./seller.test.mjs";
 import "./code-impact.test.mjs";
 import "./workspace-preview.test.mjs";
+import "./source-brief.test.mjs";
+import "./clickability.test.mjs";

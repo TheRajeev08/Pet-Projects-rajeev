@@ -20,9 +20,10 @@ import sys
 from paths import ROOT, dashboard_path, data_dir
 from refresh import scope_verified
 import recommendations
+import source_contracts
+from source_contracts import WEEKS, num, proxima_weeks
 
 DATA = data_dir()
-WEEKS = 13
 ACTIVE_LOOKBACK_WEEKS = 13  # ~90 days
 
 SURFACES = {
@@ -52,16 +53,6 @@ def dec(v):
         except (ValueError, json.JSONDecodeError):
             return v
     return v
-
-
-def num(v):
-    if v is None or isinstance(v, bool):
-        return None
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return None if math.isnan(f) or math.isinf(f) else f
 
 
 def feature_metrics_known(row):
@@ -640,6 +631,7 @@ def load_raw(day):
             sys.exit("No data/raw/<date>/ folder — run the refresh first (see REFRESH.md).")
         day = days[-1]
     folder = os.path.join(base, day)
+    active_run = source_contracts.read_json(os.path.join(DATA, "active_run.json"))
     raw, meta = {}, {}
     for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
         qid = os.path.basename(path)[:-5]
@@ -649,6 +641,9 @@ def load_raw(day):
             payload = json.load(f)
         if not scope_verified(qid, payload):
             print(f"WARNING: q{qid} predates stamp-scoped attribution; withheld until recollection.", file=sys.stderr)
+            continue
+        if active_run and active_run["date"] == day and payload.get("run_id") != active_run["run_id"]:
+            print(f"WARNING: query {qid} belongs to another run; excluded from current evidence.", file=sys.stderr)
             continue
         res = payload["result"]
         rows = res.get("records") if "records" in res else res.get("rows", [])
@@ -675,6 +670,8 @@ def carry_forward(day, raw, meta):
         if qid in raw:
             continue
         for d in prior_days(day):
+            if d == day:
+                continue  # load_raw already accepted or rejected this run's packet.
             path = os.path.join(DATA, "raw", d, f"{qid}.json")
             if not os.path.isfile(path):
                 continue
@@ -731,48 +728,7 @@ def arr_series(row, dates):
                     "seats": g["cb"] + g["ce"] + g["cs"], "cb": g["cb"], "ce": g["ce"]})
     return out
 
-def proxima_weeks(rows):
-    """q23 returns one bag per stamp-qualified surrogate. Quarantine conflicting bags on both sides."""
-    grouped, out, gaps = {}, {}, {}
-    for r in rows:
-        if not isinstance(r, dict):
-            gaps[""] = "q23: Invalid regional row without an account; withheld."
-            continue
-        tenant = r.get("tenant")
-        grouped.setdefault(tenant if isinstance(tenant, str) else None, []).append(r)
-    for tenant, bags in grouped.items():
-        r = bags[0]
-        aid, slug, stamp = (r.get(k) for k in ("id", "slug", "stamp"))
-        try:
-            points = dec(r.get("points"))
-            if (len(bags) != 1 or not all(isinstance(v, str) and v.strip() == v and v for v in (tenant, aid, slug, stamp))
-                    or stamp.lower() in ("dotcom", "github.com", "proxima")):
-                raise ValueError("Missing or conflicting regional tenant/account identity")
-            if (not isinstance(points, list) or not 1 <= len(points) <= WEEKS
-                    or type(r.get("row_count")) is not int or r["row_count"] != len(points)):
-                raise ValueError("Incomplete regional weekly series")
-            weekly = {}
-            for point in points:
-                week = point.get("week") if isinstance(point, dict) else None
-                if not isinstance(week, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", week) or week in weekly:
-                    raise ValueError("Duplicate or invalid regional reporting week")
-                dt.date.fromisoformat(week)
-                values = {k: num(point.get(k)) for k in ("licensed", "users", "aiu", "gross", "billable")}
-                if any(point.get(k) is not None and v is None for k, v in values.items()):
-                    raise ValueError("Invalid regional weekly count or amount")
-                if any(v is not None and (v < 0 or not v.is_integer()) for v in (values["licensed"], values["users"])):
-                    raise ValueError("Invalid regional weekly user count")
-                weekly[week] = {"tenant": tenant, "slug": slug, "stamp": stamp, "week": week, **values}
-            out.setdefault(aid, []).extend(weekly.values())
-        except (ValueError, OverflowError) as exc:
-            for bag in bags:
-                gaps[bag["id"] if isinstance(bag.get("id"), str) else ""] = f"q23: {exc}; affected tenant withheld."
-    for points in out.values():
-        points.sort(key=lambda p: (p["week"], p["tenant"]), reverse=True)
-    return out, gaps
-
-
-def build(day, raw, meta):
+def build(day, raw, meta, *, regional_data=None):
     sf = {r["Id"]: r for r in raw.get("01", [])}
     snap = {r["id"]: r for r in raw.get("02", [])}
     by = {q: {r["id"]: r for r in raw.get(q, []) if r.get("id")} for q in ("03", "04", "05", "06", "07", "09", "16", "17")}
@@ -796,7 +752,7 @@ def build(day, raw, meta):
     if raw.get("02"):
         asof["02"] = (raw["02"][0].get("measurement_date") or "")[:10]
 
-    regional, regional_gaps = proxima_weeks(raw.get("23", []))
+    regional, regional_gaps = regional_data if regional_data is not None else proxima_weeks(raw.get("23", []))
     if regional:
         asof["23"] = max(p["week"] for points in regional.values() for p in points)
     if regional_gaps:
@@ -1353,13 +1309,16 @@ def main():
 
     day, raw, meta = load_raw(args.date)
     carried = carry_forward(day, raw, meta)
-    missing = [f"{q:02d}" for q in range(1, 24) if f"{q:02d}" not in raw]
+    regional = proxima_weeks(raw.get("23", []))
+    checks = source_contracts.audit(day, raw, meta, DATA, regional_data=regional)
+    missing = [qid for qid in source_contracts.registry.query_contracts("copilot") if qid not in raw]
     if "01" in missing:
         sys.exit("Query 01 (owned accounts) is required.")
-    model = build(day, raw, meta)
+    model = build(day, raw, meta, regional_data=regional if "23" in raw else ({}, {}))
     add_flags(model)
     model["missing_sources"] = missing
-    model["stale_sources"] = carried
+    model["stale_sources"] = {qid: date for qid, date in carried.items() if qid in raw}
+    source_contracts.enrich(model, DATA, checks)
     prev = previous_snapshot(day)
     model["compared_to"] = prev["data_date"] if prev else None
     model["changes"] = changes(model, prev)

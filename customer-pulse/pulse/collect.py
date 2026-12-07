@@ -13,7 +13,7 @@ import os
 import shutil
 import subprocess
 
-from . import paths
+from . import paths, ledger, quality
 from .queries import RUN_HEADER, norm
 from .util import atomic_write_json, read_json
 
@@ -157,6 +157,45 @@ def match_events(qs, run, session, events=None):
     return found, errors
 
 
+def call_attempts(events):
+    """Include failed and in-flight calls; absence of a success is not proof of failure."""
+    def failed(result):
+        payload = result.get("structuredContent")
+        if payload is None:
+            payload = _from_text(result.get("content") or result.get("textResultForLlm"))
+        return bool(result.get("isError") or (isinstance(payload, dict) and (payload.get("isError") or payload.get("error"))))
+
+    starts = {}
+    for event in events:
+        data = event.get("data") or {}
+        kind = event.get("type")
+        if kind == "tool.execution_start":
+            starts[data.get("toolCallId")] = data
+            call, state = data, "attempted"
+        elif kind == "tool.execution_complete":
+            call = starts.pop(data.get("toolCallId"), {})
+            state = "attempted" if data.get("success") and not failed(data.get("result") or {}) else "failed"
+        elif kind == "hook.start" and data.get("hookType") == "postToolUse":
+            call = data.get("input") or {}
+            result = call.get("toolResult") or {}
+            state = "attempted" if result.get("resultType") == "success" and not failed(result) else "failed"
+        else:
+            continue
+        args = _args(call.get("arguments") or call.get("toolArgs"))
+        name = call.get("mcpToolName") or call.get("toolName") or ""
+        yield name, args, state
+
+
+def query_attempts(qs, events):
+    out = {}
+    by_text = {norm(q["query"]): q for q in qs}
+    for name, args, state in call_attempts(events):
+        q = by_text.get(norm(args.get("query")))
+        if q and name.endswith(q["tool"]) and (q["tool"] != "query_kusto" or args.get("database", q["db"]) == q["db"]):
+            out[q["qid"]] = state
+    return out
+
+
 def sf_binary():
     for cand in (shutil.which("sf"), os.path.expanduser("~/.local/node/bin/sf")):
         if cand and os.path.exists(cand):
@@ -207,11 +246,15 @@ def already_collected(cfg, run, qid):
 
 def collect(cfg, run, qs, session, use_sf=True, events=None):
     """Collect every query for `run`. Returns a report dict."""
+    events = list(since_filter(events, _parse_ts(run["started_at"]))) if events is not None else list(iter_events(events_path(session), _parse_ts(run["started_at"])))
+    attempts = query_attempts(qs, events)
+    ledger.start(run, [feed for q in qs for feed in ledger.for_query(q["qid"])])
     found, errors = match_events(qs, run, session, events=events)
     report = {"run_id": run["run_id"], "date": run["date"], "collected": [], "missing": [], "errors": {}}
     for q in qs:
         payload = found.get(q["qid"])
         if q["tool"] == "query_salesforce" and use_sf and not payload and not already_collected(cfg, run, q["qid"]):
+            ledger.record(run, ledger.for_query(q["qid"]), "attempted")
             result, err = run_sf(cfg, q["query"])
             if result is not None:
                 err = validate_result(q, result)
@@ -229,6 +272,15 @@ def collect(cfg, run, qs, session, use_sf=True, events=None):
             report["missing"].append(q["qid"])
             if q["qid"] in errors:
                 report["errors"][q["qid"]] = errors[q["qid"]]
+        if q["qid"] in report["collected"]:
+            doc = read_json(raw_path(cfg, run, q["qid"]))
+            ledger.record(run, ledger.for_query(q["qid"]), "collected", rows=len(quality.dated_rows(doc)),
+                          as_of=quality.measurement_date(doc), collected_at=doc.get("collected_from"))
+        else:
+            state = "failed" if q["qid"] in errors else attempts.get(q["qid"], "planned")
+            ledger.record(run, ledger.for_query(q["qid"]), state,
+                          reason=errors.get(q["qid"]) or ("Tool execution failed" if state == "failed" else "No completed result in this run"))
+    report["run_ledger"] = ledger.load(run["run_id"])
     return report
 
 
@@ -243,3 +295,4 @@ def ingest_file(cfg, run, q, path):
         raise SystemExit(f"{q['qid']}: {err}")
     write_raw(cfg, run, q, {"collected_from": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
                             "via": "file", "result": result})
+    ledger.record(run, ledger.for_query(q["qid"]), "collected", rows=len(quality.dated_rows({"result": result})))
