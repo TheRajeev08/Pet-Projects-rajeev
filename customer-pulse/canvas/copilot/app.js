@@ -55,6 +55,7 @@ const STATUS_LABELS = {
 };
 const LANE_LABELS = Object.fromEntries(LANES.map(lane => [lane.id, lane.label]));
 const DESK_LIMITS = { verify: 6, now: 8, watch: 8, grow: 6 };
+const HEALTH_COLORS = ["Green", "Yellow", "Red"];
 
 const state = {
     model: null, revision: null, loading: true, loadError: null, eventWarning: null,
@@ -512,10 +513,11 @@ function renderAccounts() {
                 const item = queueMap.get(a.id);
                 const status = accountStatus(m, a);
                 const health = a.health_cat && hasSources(m, "06") ? a.health_cat : null;
+                const healthClass = HEALTH_COLORS.find(color => color === health);
                 return `<tr><td><button type="button" class="account-link" data-account="${H(a.id)}">${H(a.name)}</button>` +
                     `<span class="account-sub">${H(accountSubtitle(a))}</span></td>` +
                     `<td class="optional"><span class="status ${status}">${H(STATUS_LABELS[status])}</span></td>` +
-                    `<td>${health ? `<span class="health ${health}">${H(health)}</span>` : "&mdash;"}</td>` +
+                    `<td>${health ? `<span class="health${healthClass ? ` ${healthClass}` : ""}">${H(health)}</span>` : "&mdash;"}</td>` +
                     `<td class="num">${num(reading(a, "licenses"))}</td>` +
                     `<td class="num">${num(dataValue(a, "assigned", "06"))}</td>` +
                     `<td class="num">${num(dataValue(a, "active_28d", "03"))}</td>` +
@@ -1524,9 +1526,24 @@ window.addEventListener("popstate", () => {
 
 function restoreUrlFilters() {
     const params = new URLSearchParams(location.hash.split("?")[1] || "");
-    for (const key of Object.keys(state.filters)) if (params.has(key)) state.filters[key] = key === "ascending" ? params.get(key) === "true" : params.get(key).slice(0, 80);
-    for (const key of ["changeSeverity", "changeKind", "changeQ", "impactQ"]) if (params.has(key)) state[key] = params.get(key).slice(0, 80);
-    state.page = Math.max(0, Math.min(10000, Number(params.get("page")) || 0));
+    const text = (key, current) => params.get(key)?.slice(0, 80) ?? current;
+    const choice = (key, options, current) => {
+        const value = params.get(key);
+        return value === null ? current : options.find(option => option === value) ?? options[0];
+    };
+    const f = state.filters;
+    for (const key of ["q", "region", "surface", "model"]) f[key] = text(key, f[key]);
+    f.status = choice("status", ["all", ...Object.keys(STATUS_LABELS), "consuming", "risk", "spend"], f.status);
+    f.lane = choice("lane", ["all", ...Object.keys(LANE_LABELS)], f.lane);
+    f.health = choice("health", ["all", ...HEALTH_COLORS, "unscored"], f.health);
+    f.surfaceWindow = choice("surfaceWindow", ["28d", "7d"], f.surfaceWindow);
+    f.sort = choice("sort", ["queue", "name", "health_cat", "licenses", "assigned", "active_28d", "engaged28", "gross_7d", "renewal"], f.sort);
+    f.ascending = choice("ascending", ["true", "false"], String(f.ascending)) === "true";
+    state.changeSeverity = choice("changeSeverity", ["all", "bad", "warn", "good", "info"], state.changeSeverity);
+    state.changeKind = text("changeKind", state.changeKind);
+    state.changeQ = text("changeQ", state.changeQ);
+    state.impactQ = text("impactQ", state.impactQ);
+    state.page = Math.max(0, Math.min(10000, Math.trunc(Number(params.get("page"))) || 0));
 }
 restoreUrlFilters();
 const initialAccount = location.hash.split("?")[0].match(/^#\/account\/(.+)$/);
