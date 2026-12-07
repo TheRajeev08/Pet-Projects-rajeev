@@ -41,6 +41,61 @@ def feed(slices=None, **extra):
 
 
 class EnterpriseModelTests(unittest.TestCase):
+    def test_regional_weeks_stay_separate_and_conflicts_are_quarantined(self):
+        def regional(aid, tenant, stamp):
+            return {"id": aid, "tenant": tenant, "slug": "tenant", "stamp": stamp, "row_count": 1,
+                    "points": [{"week": "2030-01-05", "aiu": "12.5", "gross": "0.00", "users": 2}]}
+        good = regional("syn-a", "surrogate1", "region-a")
+        conflict = regional("syn-a", "surrogate2", "region-b")
+        duplicate = good["points"] * 2
+        rows = [None, good, conflict, {**conflict, "id": "syn-b"}, {**good, "tenant": "surrogate3", "points": []},
+                {**good, "tenant": "surrogate4", "points": duplicate, "row_count": 2},
+                {**good, "tenant": "surrogate5", "id": {}}, {**good, "tenant": "surrogate6", "points": [
+                    {"week": "2030-01-05", "aiu": "Infinity"}]}]
+        raw = {"01": [{"Id": aid, "Name": aid} for aid in ("syn-a", "syn-b")], "23": rows,
+               "07": [{"id": "syn-a", "asof": "2030-01-04", "cols": "wk,gross,ai_units,max_daily_users", "s": [0, 9, 20, 1]}]}
+        with patch.object(builder, "load_enterprise_payloads", return_value={}):
+            accounts = {a["id"]: a for a in builder.build("2030-01-06", raw, {})["accounts"]}
+        a = accounts["syn-a"]
+        self.assertEqual((a["gross"][0], a["aiu"][0], a["ubb_users"][0]), (9, 20, 1))
+        self.assertEqual(a["proxima_weekly"], [{"tenant": "surrogate1", "slug": "tenant", "stamp": "region-a",
+            "week": "2030-01-05", "aiu": 12.5, "gross": 0, "licensed": None, "users": 2, "billable": None}])
+        self.assertEqual(accounts["syn-b"]["proxima_weekly"], [])
+        self.assertTrue(all("withheld" in a["proxima_weekly_warning"] for a in accounts.values()))
+
+    def test_rendered_warehouse_contracts_use_typed_enterprise_keys_and_bounded_queries(self):
+        with patch.object(refresh, "load_config", return_value={"owner_sfdc_id": "synthetic-id", "owner_name": "Synthetic"}):
+            queries = {q["qid"]: q["query"] for q in refresh.queries()}
+        self.assertEqual(len(queries), 23)
+        self.assertTrue(all("{{" not in text and len(text) <= 10000 for text in queries.values()))
+        for key in refresh.SCOPED_QUERIES:
+            self.assertIn("on eid, slug", queries[key])
+        for key in ("14", "18"):
+            self.assertIn('where stamp_converted == "dotcom"', queries[key])
+        for key in ("19", "20", "21"):
+            self.assertIn("!in (regional | project eid)", queries[key])
+        self.assertIn("on proxima_enterprise_account_id", queries["23"])
+        self.assertNotIn("billable_owner_enterprise_account_id", queries["23"])
+
+    def test_pre_scope_caches_cannot_repopulate_enterprise_results_or_plan_dotcom_calls(self):
+        with tempfile.TemporaryDirectory() as data:
+            folder = os.path.join(data, "raw", "2030-01-08")
+            os.makedirs(folder)
+            for qid in ("13", "14", "15", "18", "19", "20", "21"):
+                with open(os.path.join(folder, qid + ".json"), "w") as f:
+                    json.dump({"result": {"rows": OWNED}}, f)
+            with patch.object(builder, "DATA", data), patch.object(refresh, "DATA", data):
+                self.assertEqual(builder.load_raw("2030-01-08")[1], {})
+                self.assertEqual(builder.carry_forward("2030-01-09", {}, {}), {})
+                self.assertEqual(refresh.owned_slugs("2030-01-09"), [])
+
+    def test_conflicting_account_identity_withholds_adoption_instead_of_guessing_by_name(self):
+        e = builder.build_enterprises(OWNED[:1], [], [{"slug": OWNED[0]["slug"], "sf_id": "syn-a",
+                                     "account_mismatch": True}], {}, [{"id": "syn-a", "name": OWNED[0]["slug"]}])[0]
+        self.assertIsNone(e["adoption"])
+        self.assertEqual(e["match"]["candidates"], [])
+        self.assertIn("mismatch", e["match"]["source"])
+
     def test_native_base64_and_json_arrays_decode_identically(self):
         row = feed()
         expected = builder.build_model_usage([row], OWNED, SOURCE)
@@ -153,7 +208,7 @@ if (featureUsagePanel(model, enterprise).includes('Enabled with an observed zero
             folder = os.path.join(data, "raw", "2030-01-08")
             os.makedirs(folder)
             with open(os.path.join(folder, "18.json"), "w") as f:
-                json.dump({"collected_from": COLLECTED, "result": {"records": [feed()]}}, f)
+                json.dump({"collected_from": COLLECTED, "identity_contract": "stamp-scoped-v1", "result": {"records": [feed()]}}, f)
             raw, meta = {}, {}
             with patch.object(builder, "DATA", data):
                 carried = builder.carry_forward("2030-01-10", raw, meta)

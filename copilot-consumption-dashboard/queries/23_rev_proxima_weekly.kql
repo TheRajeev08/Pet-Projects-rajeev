@@ -1,0 +1,11 @@
+// qid:23 db:rev_source — Proxima Copilot UBB: 13 reporting weeks per regional tenant, separate from Salesforce-grain q07
+let cutoff = toscalar(proxima_enterprise_account_weekly_ubb_summary_fact | where week_end_date between (ago(30d) .. now()) | summarize max(week_end_date));
+proxima_enterprise_account_weekly_ubb_summary_fact
+| where week_end_date > cutoff - 91d and week_end_date <= cutoff and sales_owner_id == "{{OWNER_ID}}"
+| join kind=leftouter (proxima_enterprise_account_dim | distinct proxima_enterprise_account_id, name, stamp) on proxima_enterprise_account_id
+| project id=salesforce_account_id, tenant=proxima_enterprise_account_id, slug=name, stamp,
+    week=format_datetime(week_end_date, "yyyy-MM-dd"), licensed=license_users_on_account, users=ubb_users_on_account,
+    aiu=week_ai_units_consumed, gross=week_account_gross_usage_in_dollar, billable=week_billable_usage_in_dollar
+| summarize points=make_list(bag_pack("week", week, "licensed", licensed, "users", users, "aiu", aiu, "gross", gross, "billable", billable), 13),
+    row_count=count() by id, tenant, slug, stamp
+| extend asof=cutoff

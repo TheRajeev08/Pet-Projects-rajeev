@@ -9,7 +9,9 @@ Build its model in the private directory selected by Pulse's `copilot_home`.
 Overview uses q07 for its 13-week AI-units trend; Copilot and Impact use q13–22,
 the per-enterprise Impact and feature-settings calls, and the built Copilot model.
 Account 360's Copilot section uses q02/03/06 for adoption, q07/08/11 for weekly
-consumption, surface and model usage, and q13/15 for confirmed enterprise links.
+consumption, surface and model usage, q13/15 for confirmed GitHub.com links, and
+q23 for Proxima tenant reporting weeks. q23 weekly UBB users are not q07 max
+daily users; dates and values are displayed separately, not added to totals.
 These are part of the same refresh, not additional per-account reads.
 Recommendations uses its own read-only feed, separate from signals, actions and email.
 Report missing or carried sources; a new Pulse build alone cannot refresh these views.
@@ -140,11 +142,33 @@ through the final build. If commands run in separate shells, set it in each shel
    email or engagement; do not fetch proofs of concept. Contact SOQL uses the
    existing Salesforce CLI during collection. If it fails, execute the exact
    planned SOQL through Revenue and collect the same plan again. Activity also
-   supplies the authoritative enterprise namespace mapping for budgets.
+   supplies the authoritative enterprise namespace mapping for budgets and licensing.
 
    ```bash
    python3 customer-pulse/pulse.py seller-collect --group activity
+   python3 customer-pulse/pulse.py seller-plan --group licensing
    ```
+
+   **Daily Proxima licensing (whole owned book, not the ten-account cohort):**
+   execute each planned Revenue `get_licensing_summary` with the exact `namespace`
+   and `slug` printed, then run `python3 customer-pulse/pulse.py seller-collect --group licensing`.
+   Use the same session and local day. Do not query GitHub.com as a fallback.
+   The plan requires today's successful Salesforce book and verified inventory
+   collected within seven days. A current inventory without regional tenants is
+   **not applicable**. Conflicting, missing or stale mappings are coverage gaps;
+   the activity plan adds **only** a Salesforce enterprise-mapping read for known
+   regional accounts outside its cohort with failed or expiring (7+ day) inventory.
+   These `mapping_only` accounts do not enter the activity, budget or mail cohort.
+   A never-discovered link still depends on initial activity discovery. If inventory
+   changes mid-run, re-plan rather than reassign a response. Apply the same resume
+   and per-task failure rules as other groups.
+
+   Only successful account/tenant observations go into the private daily history
+   (`data/history/proxima/` under the default home). Account 360 Products shows
+   their collection dates, not enterprise creation or usage dates. Build before
+   the digest decision: the first known positive count is **first observed**, not
+   growth; zero-to-positive requires a recorded zero. Gaps compare the last two
+   known readings, and missing measures never become zero.
 
    **Account 360 tech stack:** where live stack collection has separate approval,
    reuse that exact activity cohort. Without approval, report the stack feed as

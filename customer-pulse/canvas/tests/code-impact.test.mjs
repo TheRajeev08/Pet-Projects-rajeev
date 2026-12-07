@@ -118,6 +118,21 @@ test("account detail attributes only through confirmed links and owners", () => 
     assert.equal(onlyOpportunity(["21"]), false, "opportunity rows from an uncollected source do not apply");
 });
 
+test("CCA owner display never borrows a slug from another account with the same enterprise number", () => {
+    const owner = { owner_id: "17", enterprise: true, sf_id: "right" };
+    const model = { accounts: [{ id: "right", cca: { owners: [owner] } }], enterprises: [] };
+    const match = id => ({ confidence: "confirmed", source: "warehouse", candidates: [{ id }] });
+    const linked = { enterprise_id: "17", namespace: "enterprise", stamp: "dotcom", slug: "example", match: match("right") };
+    const slug = () => impactPayload(model).accounts.right.cca.owners[0].slug;
+    model.enterprises.push({ ...linked, slug: "other", match: match("wrong") });
+    model.enterprises.push({ ...linked, slug: "other-stamp", namespace: "proxima", stamp: "region-b" });
+    assert.equal(slug(), null);
+    model.enterprises.push(linked);
+    assert.equal(slug(), "example");
+    model.enterprises.push({ ...linked, slug: "unresolved-copy" });
+    assert.equal(slug(), null);
+});
+
 test("hostile source text is escaped on every surface", () => {
     const { model, copilot } = setup();
     const evil = '<img src=x onerror="alert(1)">';

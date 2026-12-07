@@ -119,10 +119,43 @@ def _consumed_kind(a, b, th):
     return "dropped", "High" if high else "Medium"
 
 
+def observed_changes(acct, fam, measure, observations, th, scope=None):
+    """Only compare two observed counts. First sighting is a baseline, not adoption."""
+    events = []
+    observations = [(day, value) for day, value in observations if value is not None]
+    for (p, a), (d, b) in zip(observations, observations[1:]):
+        if a == b:
+            continue
+        # Licensing snapshots report exact changes. For security telemetry use the
+        # relative threshold (at least one committer) rather than a five-seat floor.
+        if not scope and a and b and abs(b - a) < max(1, th["consumed_pct"] * a):
+            continue
+        kind, pri = ("new_product", "Notify") if a == 0 else _consumed_kind(a, b, th)
+        e = _event(acct, fam, measure, kind, pri, d, p, a, b, scope=scope)
+        if scope:
+            e["id"] = event_id(acct, scope, measure, kind, d)
+        events.append(e)
+    _mark_reverted(events, th, exact=True)
+    if scope and observations and observations[0][1] > 0:
+        day, value = observations[0]
+        first = _event(acct, fam, measure, "first_observed", "Notify", day, None, None, value, scope=scope)
+        first["id"] = event_id(acct, scope, measure, "first_observed", day)
+        events.insert(0, first)
+    return events
+
+
 def consumed_events(acct, fam, measure, days, values, th, trend=True):
     """Diff a consumed measure over healthy days. `values[i]` is None when the account did not report.
     Reporting that starts at 0, or stops after 0, is not a change."""
     events = []
+    security = fam == "ghas"
+
+    def step(a, b):
+        flagged = (a != b and (not a or not b or abs(b - a) >= max(1, th["consumed_pct"] * a))
+                   if security else _flag(a, b - a, th))
+        if flagged:
+            return ("new_product", "Notify") if security and a == 0 else _consumed_kind(a, b, th)
+
     last = None  # (day, value) of the last reported value
     for i, d in enumerate(days):
         v = values[i]
@@ -140,18 +173,19 @@ def consumed_events(acct, fam, measure, days, values, th, trend=True):
                 events.append(_event(acct, fam, measure, "started", "Notify", d, days[i - 1], None, v))
         elif pv is None:
             ld, lv = last
-            if _flag(lv, v - lv, th):
-                kind, pri = _consumed_kind(lv, v, th)
-                events.append(_event(acct, fam, measure, kind, pri, d, ld, lv, v, after_gap=True))
+            change = step(lv, v)
+            if change:
+                events.append(_event(acct, fam, measure, *change, d, ld, lv, v, after_gap=True))
             elif lv or v:
                 events.append(_event(acct, fam, measure, "resumed", "Info", d, ld, lv, v))
-        elif _flag(pv, v - pv, th):
-            kind, pri = _consumed_kind(pv, v, th)
-            events.append(_event(acct, fam, measure, kind, pri, d, days[i - 1], pv, v))
+        else:
+            change = step(pv, v)
+            if change:
+                events.append(_event(acct, fam, measure, *change, d, days[i - 1], pv, v))
         last = (d, v)
     if trend and days and values[-1] is not None:
         events.extend(_trend(acct, fam, measure, days, values, events, th))
-    _mark_reverted(events, th, exact=False)
+    _mark_reverted(events, th, exact=security)
     return events
 
 
@@ -200,7 +234,7 @@ def _mark_reverted(events, th, exact):
             continue
         a, b = e1["from"], e2["to"]
         if exact:
-            same = (a or 0) == (b or 0)
+            same = a == b
         elif a is None or b is None:
             same = a is None and b is None
         else:
@@ -247,6 +281,12 @@ def all_events(src, accounts, th):
         if acct in src["ghas"]:
             days = hd["ghas"]
             out += consumed_events(acct, "ghas", "committers", days, series_values(src["ghas"][acct], days), th)
+            for col, measure in ((2, "code_scanning"), (3, "secret_scanning")):
+                out += observed_changes(acct, "ghas", measure,
+                                        [(r[0], r[col]) for r in src["ghas"][acct] if r[0] in src["healthy"]["ghas"]], th)
+        cq = src.get("quality_daily", {}).get(acct, [])
+        for col, measure in ((1, "quality_committers"), (2, "quality_repos")):
+            out += observed_changes(acct, "ghas", measure, [(r[0], r[col]) for r in cq], th)
         if acct in src["health"]:
             days = hd["health"]
             out += consumed_events(acct, "ghcp", "assigned", days, series_values(src["health"][acct], days), th)

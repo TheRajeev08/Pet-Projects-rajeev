@@ -34,10 +34,11 @@ export function sourceStatuses(pulse, copilot, registry, ledgers = [], today = n
             const rows = (accounts || []).map(a => a.seller?.feeds?.[key] || { state: "missing" });
             const dates = rows.map(r => date(r.as_of)).filter(Boolean).sort();
             const collected = rows.map(r => date(r.collected_at)).filter(Boolean).sort();
-            const states = rows.map(r => freshness(contract, r, today).state);
-            info = { state: new Set(states).size === 1 ? states[0] : "partial", as_of: dates[0], newest_as_of: dates.at(-1),
+            const states = rows.map(r => freshness(contract, r, today).state).filter(s => s !== "not_applicable");
+            const state = !states.length && rows.length ? "not_applicable" : new Set(states).size === 1 ? states[0] : "partial";
+            info = { state, as_of: dates[0], newest_as_of: dates.at(-1),
                 collected_at: collected[0], rows: rows.reduce((n, r) => n + (r.records?.length || 0), 0),
-                reporting: states.filter(s => s === "ok").length, total: rows.length };
+                reporting: states.filter(s => s === "ok").length, total: states.length };
         } else if (contract.group === "pulse" || contract.group === "signal") {
             info = pulse?.sources?.find(s => s.feed === contract.id);
         } else if (contract.query_id) {
@@ -59,13 +60,13 @@ export function sourceStatuses(pulse, copilot, registry, ledgers = [], today = n
             .sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)));
         const run = history.find(l => l.feeds[contract.id].planned) || history[0];
         const execution = run?.feeds[contract.id];
-        if (execution?.planned && ["planned", "attempted", "failed", "skipped"].includes(execution.state)
+        if (execution?.planned && info?.state !== "not_applicable" && ["planned", "attempted", "failed", "skipped"].includes(execution.state)
             && (!account || contract.group !== "seller") && run.date >= (date(info?.collected_at || info?.raw_date) || "")) {
             info = { ...info, state: execution.state };
         }
         const latestIssue = copilot?.latest_quality?.issues?.find(i => i.source === contract.id);
         if (latestIssue && copilot.latest_quality.date >= (date(info?.collected_at || info?.raw_date) || "")) {
-            info = { ...info, state: "failed", reason: latestIssue.message };
+            info = { ...info, state: latestIssue.state === "partial" ? "partial" : "failed", reason: latestIssue.message };
         }
         return { ...freshness(contract, info, today), execution: execution || null, run_id: run?.run_id || null,
             run_date: run?.date || null, history: history.map(l => ({ run_id: l.run_id, date: l.date, ...l.feeds[contract.id] })) };

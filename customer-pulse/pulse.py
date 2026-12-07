@@ -279,7 +279,7 @@ def main(argv=None):
 
     for command in ("seller-plan", "seller-collect"):
         s = sub.add_parser(command, help="read-only internal seller enrichment; requires explicit CP_HOME")
-        s.add_argument("--group", choices=("analytics", "activity", "budgets", "mail"), default="analytics")
+        s.add_argument("--group", choices=("analytics", "activity", "budgets", "mail", "licensing"), default="analytics")
         if command == "seller-plan":
             s.add_argument("--resume", action="store_true", help="reprint the active plan without replacing its run ID or task arguments")
         s.add_argument("--today")

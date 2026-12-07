@@ -87,22 +87,26 @@ def row_issues(contract, rows, previous=None):
             if scoped in identities and identities[scoped] != attribution:
                 issues.append("Conflicting account attribution for one source identity")
             identities[scoped] = attribution
+    return list(dict.fromkeys(issues)) + row_count_issues(rows, previous)
+
+
+def row_count_issues(rows, previous):
     limits = registry.document()["quality"]
     if previous is not None and len(previous) >= limits["minimum_baseline_rows"] and len(rows) < len(previous) * limits["minimum_row_ratio"]:
-        issues.append(f"Large row-count drop: {len(rows)} vs {len(previous)} previous rows")
-    return list(dict.fromkeys(issues))
+        return [f"Large row-count drop: {len(rows)} vs {len(previous)} previous rows"]
+    return []
 
 
 def measurement_date(doc):
     dates = [str(row[key])[:10] for row in dated_rows(doc) for key in ("asof", "as_of", "measurement_date", "source_date")
-             if row.get(key) and re.match(r"^\d{4}-\d\d-\d\d", str(row[key]))]
+             if isinstance(row, dict) and row.get(key) and re.match(r"^\d{4}-\d\d-\d\d", str(row[key]))]
     return max(dates, default=None)
 
 
 def dated_rows(doc):
     result = (doc or {}).get("result") or {}
     columns = [c if isinstance(c, str) else c.get("name") for c in result.get("columns", [])]
-    return [r if isinstance(r, dict) else dict(zip(columns, r))
+    return [dict(zip(columns, r)) if isinstance(r, list) else r
             for r in result.get("records", result.get("rows", []))]
 
 

@@ -11,7 +11,7 @@ import re
 import secrets
 from urllib.parse import quote
 
-from . import collect, paths, sources, registry, ledger
+from . import collect, paths, residency, sources, registry, ledger
 from .seller_queries import FEEDS, LABELS, SLAS, render
 from .util import atomic_write_json, decode_dynamic, iso_now, num, read_json
 
@@ -98,7 +98,8 @@ ACTIVITY_FEEDS = (*TOOLS, "contacts")
 
 def _last_activity(doc, aid):
     feeds = doc["accounts"].get(aid, {})
-    stamps = [str(feeds.get(f, {}).get(k) or "") for f in ACTIVITY_FEEDS for k in ("collected_at", "attempted_at")]
+    stamps = [str(feeds.get(f, {}).get(k) or "") for f in ACTIVITY_FEEDS if f != "github_accounts"
+              for k in ("collected_at", "attempted_at")]
     return max(stamps)
 
 
@@ -129,15 +130,62 @@ def _activity_cohort(ranked, today):
     return [a for a in ranked if a["id"] in ids]
 
 
+def _licensing_tasks(doc, ids, today):
+    tasks, skipped, owners = [], [], {}
+    for owner, feeds in doc["accounts"].items():
+        for link in feeds.get("github_accounts", {}).get("rows", []):
+            if link.get("namespace") == "proxima":
+                owners.setdefault(residency.slug(link.get("slug")), set()).add(owner)
+    for aid in ids:
+        feeds = doc["accounts"].get(aid, {})
+        saved = feeds.get("github_accounts", {})
+        state = coverage("github_accounts", saved, today)["state"]
+        links = [r for r in saved.get("rows", []) if r.get("namespace") == "proxima"]
+        entry = {"feed": "proxima_licensing", "account_id": aid}
+        complete = state == "ok" and saved.get("rows") or state == "no_rows" and saved.get("inventory_verified")
+        if not links and saved.get("collected_at") and complete:
+            skipped.append({**entry, "state": "not_applicable",
+                            "reason": "Verified inventory contains no Proxima enterprise link."})
+            continue
+        if not links or not saved.get("collected_at") or state != "ok":
+            skipped.append({**entry, "reason": f"No current verified Proxima mapping (enterprise mapping: {state})."})
+            continue
+        prior = {r["slug"]: r["stamp"] for r in feeds.get("proxima_licensing", {}).get("rows", [])}
+        stamps = {}
+        for link in links:
+            if link.get("stamp"):
+                stamps.setdefault(residency.slug(link["slug"]), set()).add(link["stamp"])
+        seen = set()
+        for link in links:
+            name = residency.slug(link["slug"])
+            if name in seen:
+                continue
+            seen.add(name)
+            expected = stamps.get(name, set())
+            if not name or owners.get(name) != {aid} or len(expected) > 1:
+                skipped.append({**entry, "reason": "Ambiguous Proxima slug/account mapping; licensing withheld."})
+                continue
+            task = _task("proxima_licensing", [aid], "get_licensing_summary",
+                         {"namespace": "proxima", "slug": link["slug"]})
+            task["stamp"] = next(iter(expected), None) or prior.get(name)
+            tasks.append(task)
+    return tasks, skipped
+
+
 def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False, session=None):
     """Analytics cover the book. Activity refreshes ten owned accounts a day: least-recently
     attempted first, eight slots for the ARR-ranked top fifty and two for the rest of the book.
-    Budgets and mail reuse the same day's activity cohort."""
+    Budgets and mail reuse the activity cohort. Licensing covers verified regional links across the book."""
     from .queries import SFDC_ID
 
     dt.date.fromisoformat(today)
-    if group not in ("analytics", "activity", "budgets", "mail"):
+    if group not in ("analytics", "activity", "budgets", "mail", "licensing"):
         raise ValueError("Unknown seller collection group")
+    fresh_book = model.get("book_source") == "salesforce" and any(
+            s.get("feed") == "book" and s.get("state") == "ok" and s.get("raw_date") == today
+            for s in model.get("sources", []))
+    if group == "licensing" and not fresh_book:
+        raise ValueError("Today's verified Salesforce book is required for licensing reads")
     accounts = [a for a in model["accounts"] if a.get("in_book") is not False]
     if any(not SFDC_ID.fullmatch(a["id"]) for a in accounts):
         raise ValueError("Refresh the canonical Salesforce book before planning internal feeds")
@@ -150,18 +198,33 @@ def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False,
         planned = _active_plan(group)
         if (planned["date"] != today or planned.get("account") != account_id
                 or planned.get("session") != session
-                or not set(planned["accounts"]) <= {a["id"] for a in accounts}):
+                or not (set(planned["accounts"]) | set(planned.get("mapping_only", []))) <= {a["id"] for a in accounts}):
             raise ValueError("Cannot resume a plan from another date, session or account scope")
         return planned
     doc = load()
     rotation = None
+    mapping_only = []
     if not account_id and group == "activity":
+        book = accounts
         accounts, rotation = _rotate(accounts, doc)
-    elif not account_id and group != "analytics":
+        if fresh_book:
+            cohort = {a["id"] for a in accounts}
+            for a in book:
+                aid = a["id"]
+                entry = doc["accounts"].get(aid, {}).get("github_accounts", {})
+                if aid in cohort or not any(r.get("namespace") == "proxima" for r in entry.get("rows", [])):
+                    continue
+                collected = (entry.get("collected_at") or "")[:10]
+                if (entry.get("state") != "ok" or not collected
+                        or (dt.date.fromisoformat(today) - dt.date.fromisoformat(collected)).days >= SLAS["github_accounts"]):
+                    mapping_only.append(aid)
+    elif not account_id and group in ("budgets", "mail"):
         accounts = _activity_cohort(accounts, today)
     nonce = secrets.token_hex(8)
     tasks, skipped = [], []
     ids = [a["id"] for a in accounts]
+    if group == "licensing":
+        tasks, skipped = _licensing_tasks(doc, ids, today)
     if group == "analytics":
         for feed in FEEDS:
             for start in range(0, len(ids), 20):
@@ -176,6 +239,8 @@ def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False,
             tasks.append(_task(feed, [aid], tool, args))
         tasks.append(_task("contacts", [aid], "query_salesforce", {
             "query": f"SELECT Id, Name, Email, Title, AccountId, LastActivityDate FROM Contact WHERE AccountId = '{aid}'"}))
+    for aid in mapping_only:
+        tasks.append(_task("github_accounts", [aid], TOOLS["github_accounts"], {"account_id": aid}))
     for a in accounts if group == "budgets" else []:
         aid = a["id"]
         saved = doc["accounts"].get(aid, {}).get("github_accounts") or {}
@@ -209,11 +274,14 @@ def plan(model, cfg, today, group="analytics", account_id=None, *, resume=False,
     result = {"schema": 1, "group": group, "date": today, "started_at": iso_now(), "run_id": nonce,
               "account": account_id, "session": session,
               "accounts": ids, "tasks": tasks, "skipped": skipped, "rotation": rotation,
+              **({"mapping_only": mapping_only} if mapping_only else {}),
               "note": "Read-only. Prefer Salesforce CLI for contacts. Run exact arguments, then seller-collect. No email bodies. No customer-admin reports."}
     atomic_write_json(plan_path(group), result, indent=2)
-    ledger.start(result, sorted({"seller." + t["feed"] for t in tasks}))
-    for skip in skipped:
-        ledger.record(result, ["seller." + skip["feed"]], "skipped", reason=skip["reason"])
+    scheduled = {t["feed"] for t in tasks}
+    ledger.start(result, sorted("seller." + feed for feed in scheduled))
+    for feed in {s["feed"] for s in skipped} - scheduled:
+        reasons = sorted({s["reason"] for s in skipped if s["feed"] == feed})
+        ledger.record(result, ["seller." + feed], "skipped", reason="; ".join(reasons))
     return result
 
 
@@ -326,20 +394,27 @@ def decode(task, result):
             out[aid] = {"rows": data, "as_of": sources.iso(row.get("as_of"))}
         return {aid: out.get(aid, {"rows": [], "as_of": None}) for aid in task["account_ids"]}
     aid = task["account_ids"][0]
+    if feed == "proxima_licensing":
+        return {aid: {"rows": [residency.decode(task, result)], "as_of": None}}
     if feed == "github_accounts":
         if isinstance(result, dict) and isinstance(result.get("account"), dict):
             result = result["account"]
         if not isinstance(result, dict) or sources.sfid18(result.get("Id")) != aid:
             raise ValueError("Enterprise mapping returned outside the selected account")
-        records = result.get("github_accounts", [])
+        records = result.get("github_accounts")
         if not isinstance(records, list):
             raise ValueError("Unrecognized enterprise mapping")
         rows = []
         for record in records:
             if not isinstance(record, dict) or not isinstance(record.get("slug"), str) or not record["slug"]:
                 raise ValueError("Enterprise mapping lacks a verified slug")
+            if not record.get("namespace"):
+                raise ValueError("Enterprise mapping lacks a verified namespace")
             if record.get("namespace") in ("enterprise", "proxima"):
-                rows.append({"id": f"{record['namespace']}:{record['slug']}", "slug": record["slug"], "namespace": record["namespace"]})
+                if record.get("stamp") is not None and not isinstance(record["stamp"], str):
+                    raise ValueError("Invalid enterprise stamp")
+                rows.append({"id": f"{record['namespace']}:{record['slug']}" + (f":{record['stamp']}" if record.get("stamp") else ""), "slug": record["slug"], "namespace": record["namespace"],
+                             **({"stamp": record["stamp"]} if record.get("stamp") else {})})
         return {aid: {"rows": rows, "as_of": None}}
     if feed == "emails":
         records = _graph(result)
@@ -419,12 +494,17 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
     statuses = statuses or {}
     if any(key not in tasks or val not in STATES - {"ok", "no_rows"} for key, val in statuses.items()):
         raise ValueError("Status must reference a planned task and a failure/coverage state")
+    def matches(task, tool, args):
+        if task["feed"] == "proxima_licensing":
+            return args == task["args"] and tool in ("get_licensing_summary", "revenue-mcp-server-get_licensing_summary")
+        return args == task["args"] and tool.endswith(task["tool"])
+
     attempts = {}
     if results is None:
         events = list(collect.iter_events(collect.events_path(session), collect._parse_ts(planned["started_at"])))
         for tool, args, state in collect.call_attempts(events):
             for key, task in tasks.items():
-                if tool.endswith(task["tool"]) and args == task["args"]:
+                if matches(task, tool, args):
                     attempts[key] = state
         results = collect.tool_results(events)
     found, errors = {}, {}
@@ -433,10 +513,14 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
         if collect._parse_ts(timestamp) is None or collect._parse_ts(timestamp) < collect._parse_ts(planned["started_at"]):
             continue
         for key, task in tasks.items():
-            if not tool.endswith(task["tool"]) or args != task["args"]:
+            if not matches(task, tool, args):
                 continue
             try:
+                if task["feed"] == "proxima_licensing" and collect._parse_ts(timestamp).astimezone().date().isoformat() != planned["date"]:
+                    raise ValueError("Licensing observation is outside the planned local day")
                 found[key] = decode(task, result)
+                if task["feed"] == "proxima_licensing":
+                    found[key][task["account_ids"][0]]["rows"][0]["observed_at"] = timestamp
                 errors.pop(key, None)
             except ValueError as exc:
                 found.pop(key, None)
@@ -449,9 +533,23 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
             else:
                 try:
                     found[key] = decode(task, result)
+                    errors.pop(key, None)
                 except ValueError as exc:
                     errors[key] = str(exc)
     doc = load()
+    if group == "licensing":
+        current, skipped = _licensing_tasks(doc, planned["accounts"], planned["date"])
+        if {t["id"] for t in current} != tasks.keys() or skipped != planned.get("skipped", []):
+            raise ValueError("Enterprise inventory changed after planning; re-plan licensing before collecting")
+        for t in current:
+            key, aid = t["id"], t["account_ids"][0]
+            if key in found and t["stamp"] and found[key][aid]["rows"][0]["stamp"] != t["stamp"]:
+                errors[key] = "Proxima licensing stamp no longer matches verified inventory; withheld"
+                del found[key]
+    observations = [row for key, result in found.items() if tasks[key]["feed"] == "proxima_licensing" and key not in statuses
+                    for entry in result.values() for row in entry["rows"]]
+    if observations:
+        residency.save_day(cfg, planned["date"], observations)
     groups = {}
     for key, task in tasks.items():
         for aid in task["account_ids"]:
@@ -466,30 +564,38 @@ def collect_plan(cfg, group, session, statuses=None, results=None, use_sf=True):
             reason = next((errors[key] for key in missing if key in errors), "Collection incomplete; previous rows retained with their original date.")
             doc["accounts"][aid][feed] = {**previous, "state": state, "reason": reason,
                                          **({"attempted_at": iso_now()} if state != "planned" else {})}
+            if feed == "proxima_licensing" and len(missing) < len(keys):
+                rows = {r["id"]: r for r in previous.get("rows", [])}
+                rows.update((r["id"], r) for key in keys if key not in missing for r in found[key][aid]["rows"])
+                doc["accounts"][aid][feed].update(state="partial", rows=list(rows.values()), attempted_at=iso_now(),
+                    reason=f"{len(missing)} of {len(keys)} tenant reads unavailable. {reason}")
             continue
         rows = [r for key in keys for r in found[key][aid]["rows"]]
         if feed not in FEEDS:
             rows = list({r["id"]: r for r in rows}.values())
         dates = [found[key][aid]["as_of"] for key in keys if found[key][aid]["as_of"]]
         doc["accounts"][aid][feed] = {"rows": rows, "state": "ok" if rows else "no_rows",
+                                    **({"inventory_verified": True} if feed == "github_accounts" else {}),
                                     "as_of": max(dates) if dates else None, "collected_at": iso_now(), "run_id": planned["run_id"],
                                     "provenance": {"account_id": aid, "tasks": keys, "group": group}}
     for skipped in planned.get("skipped", []):
         feeds = doc["accounts"].setdefault(skipped["account_id"], {})
-        feeds[skipped["feed"]] = {**feeds.get(skipped["feed"], {}), "state": "partial", "reason": skipped["reason"]}
+        prior = feeds.get(skipped["feed"], {}) if skipped.get("state") != "not_applicable" else {}
+        feeds[skipped["feed"]] = {**prior, "state": skipped.get("state", "partial"), "reason": skipped["reason"]}
     atomic_write_json(store_path(), doc)
     for feed in {t["feed"] for t in tasks.values()}:
         keys = [key for key, t in tasks.items() if t["feed"] == feed]
         complete = all(key in found and key not in statuses and key not in errors for key in keys)
         failed = any(key in statuses or key in errors for key in keys)
-        entries = [doc["accounts"].get(aid, {}).get(feed, {}) for aid in planned["accounts"]]
+        entries = [doc["accounts"].get(aid, {}).get(feed, {}) for aid in {aid for key in keys for aid in tasks[key]["account_ids"]}]
         ledger.record(planned, ["seller." + feed], "collected" if complete else "failed" if failed else
-                      "attempted" if any(key in attempts for key in keys) else "planned",
+                      "attempted" if any(key in attempts or key in found for key in keys) else "planned",
                       as_of=max((e.get("as_of") or "" for e in entries), default="") or None,
                       rows=sum(len(e.get("rows", [])) for e in entries) if complete else None,
                       reason=None if complete else "Some planned tasks have not returned usable results")
-    return {"tasks": len(tasks), "collected": len(found), "missing": len(tasks) - len(found), "errors": errors,
-            "coverage_states": {state: sum(1 for a in doc["accounts"].values() for e in a.values() if e.get("state") == state) for state in STATES}}
+    collected = len(found.keys() - statuses.keys() - errors.keys())
+    return {"tasks": len(tasks), "collected": collected, "missing": len(tasks) - collected, "errors": errors,
+            "coverage_states": {state: sum(1 for a in doc["accounts"].values() for e in a.values() if e.get("state") == state) for state in STATES | {"planned", "attempted", "not_applicable"}}}
 
 
 def ready_fields(account, other, dashboard):
@@ -510,7 +616,8 @@ def ready_fields(account, other, dashboard):
     for enterprise in dashboard.get("enterprises") or []:
         match = enterprise.get("match") or {}
         candidates = match.get("candidates") or []
-        if match.get("confidence") in ("confirmed", "single") and len(candidates) == 1 and candidates[0].get("id") == account["id"]:
+        if (match.get("confidence") == "confirmed" and match.get("source") == "warehouse"
+                and len(candidates) == 1 and candidates[0].get("id") == account["id"]):
             if enterprise.get("namespace") in ("enterprise", "proxima"):
                 ready["enterprises"].append({"slug": enterprise.get("slug"), "namespace": enterprise["namespace"]})
     return ready

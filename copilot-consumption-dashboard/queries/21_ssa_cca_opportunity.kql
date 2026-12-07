@@ -4,15 +4,15 @@
 let sf = database("c360").entity_salesforce_account
     | where sales_owner == "{{OWNER_NAME}}" and measurement_date > ago(14d)
     | summarize by sf = tostring(entity_id);
-let ent = database("c360").entity_all
-    | where entity_type == "Enterprise Account" and measurement_date > ago(14d) and sales_owner == "{{OWNER_NAME}}"
-    | summarize by eid = tostring(tolong(entity_id));
+{{OWNED_DOTCOM}}
+let ent = owned_dotcom | distinct eid;
 let expansionMonth = toscalar(cca_expansion_opportunity_monthly_snapshot | summarize max(month_end_date));
 let readinessMonth = toscalar(cca_new_logo_readiness_monthly_snapshot | summarize max(month_end_date));
 let expansion = cca_expansion_opportunity_monthly_snapshot
     | where month_end_date == expansionMonth
     | extend oid = tostring(billable_owner_id), otype = tostring(billable_owner_type), sfid = tostring(salesforce_account_id)
     | where sfid in (sf) or (tolower(otype) has "enterprise" and oid in (ent))
+    | where tolower(otype) has "organization" or oid !in (regional | project eid)
     | project ['kind'] = "expansion", owner_id = oid, owner_type = otype, sf_id = sfid, month = format_datetime(month_end_date, "yyyy-MM-dd"),
         d = pack("stage", cca_adoption_stage, "share", pr_share, "penetration", repo_penetration, "frequency", frequency,
             "cca_repos", cca_repo_count, "repos", total_active_repo_count, "untapped_repos", untapped_repos,
@@ -24,6 +24,7 @@ let readiness = cca_new_logo_readiness_monthly_snapshot
     | where month_end_date == readinessMonth
     | extend oid = tostring(billable_owner_id), otype = tostring(billable_owner_type), sfid = tostring(salesforce_account_id)
     | where sfid in (sf) or (tolower(otype) has "enterprise" and oid in (ent))
+    | where tolower(otype) has "organization" or oid !in (regional | project eid)
     | project ['kind'] = "new_logo", owner_id = oid, owner_type = otype, sf_id = sfid, month = format_datetime(month_end_date, "yyyy-MM-dd"),
         d = pack("repos", total_active_repo_count, "non_cca_prs", non_cca_pr_count, "score", readiness_score,
             "pr_volume_score", pr_volume_score, "lead_time_score", lead_time_score, "repo_score", repo_score,

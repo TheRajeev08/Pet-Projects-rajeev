@@ -4,15 +4,15 @@
 let sf = database("c360").entity_salesforce_account
     | where sales_owner == "{{OWNER_NAME}}" and measurement_date > ago(14d)
     | summarize by sf = tostring(entity_id);
-let ent = database("c360").entity_all
-    | where entity_type == "Enterprise Account" and measurement_date > ago(14d) and sales_owner == "{{OWNER_NAME}}"
-    | summarize by eid = tostring(tolong(entity_id));
+{{OWNED_DOTCOM}}
+let ent = owned_dotcom | distinct eid;
 let since = startofmonth(now(), -13);
 let adoptionRaw = materialize(
     cca_adoption_rate_monthly_snapshot
     | where month_end_date >= since
     | extend oid = tostring(billable_owner_id), otype = tostring(billable_owner_type), sfid = tostring(salesforce_account_id)
-    | where sfid in (sf) or (tolower(otype) has "enterprise" and oid in (ent)));
+    | where sfid in (sf) or (tolower(otype) has "enterprise" and oid in (ent))
+    | where tolower(otype) has "organization" or oid !in (regional | project eid));
 let adoption = adoptionRaw
     | summarize cca_prs = max(cca_pr_count), prs = max(total_pr_count), cca_repos = max(cca_repo_count), repos = max(total_active_repo_count),
         cca_days = max(cca_active_days), days = max(total_active_days), share = max(pr_share), pen = max(repo_penetration),
@@ -27,7 +27,8 @@ let epiRaw = materialize(
     billable_owner_epi_cca_vs_non_cca_monthly_sfdc
     | where month_end_date >= since
     | extend oid = tostring(billable_owner_id), otype = tostring(billable_owner_type), sfid = tostring(salesforce_account_id)
-    | where sfid in (sf) or (tolower(otype) has "enterprise" and oid in (ent)));
+    | where sfid in (sf) or (tolower(otype) has "enterprise" and oid in (ent))
+    | where tolower(otype) has "organization" or oid !in (regional | project eid));
 let epiMonth = epiRaw | summarize em = max(month_end_date) by oid, otype;
 let epi = epiRaw
     | join kind=inner epiMonth on oid, otype

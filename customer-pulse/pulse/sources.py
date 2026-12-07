@@ -195,12 +195,17 @@ def parse_copilot(doc):
 
 
 def parse_ghas(doc):
-    out = {"ghas": {}, "code_quality": {}, "ghas_meta": []}
+    out = {"ghas": {}, "code_quality": {}, "quality_daily": {}, "ghas_meta": []}
     for acct, series, pts in _series_rows(doc):
         if series == "ghas":
             out["ghas"][acct] = _rows(pts, 4)
         elif series == "code_quality" and pts:
-            out["code_quality"][acct] = _record(CODE_QUALITY, pts[0])
+            rows = _rows(pts, len(CODE_QUALITY))
+            if len({r[0] for r in rows}) != len(rows):
+                raise ValueError("Duplicate Code Quality account/day; cannot compare observations")
+            out["quality_daily"][acct] = rows
+            if rows and any(v is not None and v > 0 for v in rows[-1][1:4]):
+                out["code_quality"][acct] = dict(zip(CODE_QUALITY, rows[-1]))
         elif series == "ghas_rows":
             out["ghas_meta"] = _meta(pts)
     return out

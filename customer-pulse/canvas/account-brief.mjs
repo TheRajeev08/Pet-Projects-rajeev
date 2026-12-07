@@ -43,7 +43,7 @@ const fieldGroups = {
     q08: ["integrations"], q09: ["arr", "contracted_seats", "arr_series", "seats_series"], q11: ["models"], q12: ["linked_usage"],
     q16: ["forecast_bill", "forecast_bill_low", "forecast_bill_high", "forecast_above_pool", "entitlement_status", "ubb_insight"],
     q17: ["ghe_potential_seats", "ghe_som_annual", "ghas_potential_seats", "ghas_som_annual", "copilot_potential_seats", "copilot_som_annual"],
-    q19: ["ccr"], q20: ["cca"], q22: ["feature_weekly"],
+    q19: ["ccr"], q20: ["cca"], q22: ["feature_weekly"], q23: ["proxima_weekly", "proxima_weekly_warning"],
 };
 
 /** Source explorer shows normalized stored records, not invented raw-query output. */

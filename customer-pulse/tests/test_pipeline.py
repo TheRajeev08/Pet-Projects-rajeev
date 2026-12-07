@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fixtures as fx  # noqa: E402
 
-from pulse import collect, digest, model, paths, privacy, queries, seats, sources  # noqa: E402
+from pulse import collect, digest, model, paths, privacy, queries, residency, seats, sources  # noqa: E402
 from pulse.util import LockBusy, RunLock, read_json  # noqa: E402
 
 RUN = {"run_id": "abcd1234", "session": "s1", "started_at": "2026-10-26T01:00:00+00:00", "date": fx.DAY1}
@@ -371,6 +371,27 @@ class DigestTest(fx.HomeCase):
         with self.assertRaises(SystemExit):
             digest.build_digest(self.m, dict(self.cfg(), digest_to=None))
 
+    def test_account_security_telemetry_reaches_email_without_aggregate_movement(self):
+        days = fx.W1[-3:]
+        fx.write_raw(self.home, fx.DAY1, "p05", fx.series([
+            ("acc1", "ghas", [(days[0], 10, 0, 3), (days[1], 10, 0, 3), (days[2], 10, 1, 2)]),
+            ("acc1", "code_quality", [(days[2], 2, 1), (days[0], None, None), (days[1], 1, 0)]),
+            ("acc2", "ghas", [(days[1], 0, None, None), (days[2], 1, None, None)]),
+            ("__meta__", "ghas_rows", fx.meta(days)),
+        ]))
+        m, st = model.build(self.cfg(), fx.DAY1)
+        ev = {e["measure"]: e for e in m["events"] if e["family"] == "ghas" and e["new"]}
+        self.assertEqual({k: (e["from"], e["to"]) for k, e in ev.items()},
+                         {"code_scanning": (0, 1), "secret_scanning": (3, 2), "quality_committers": (1, 2),
+                          "quality_repos": (0, 1), "committers": (0, 1)})
+        self.assertEqual(ev["quality_repos"]["kind"], "new_product")
+        self.assertEqual(ev["quality_committers"]["source"], "quality")
+        self.assertFalse(any(e.get("from") is None for e in ev.values()))
+        body, meta = digest.build_digest(m, self.cfg(), st)
+        for label in ("Code Security active committers", "Secret Protection active committers", "Code Quality active committers"):
+            self.assertIn(label, body["message"]["body"]["content"])
+        self.assertTrue(all(e["id"] in meta["ids"] for e in ev.values()))
+
     def test_busy_day_fits_size_budget(self):
         m = json.loads(json.dumps(self.m))
         long = "Synthetic reason text that is deliberately long to mimic a verbose rule explanation. " * 6
@@ -387,6 +408,27 @@ class DigestTest(fx.HomeCase):
         self.assertIn("more in the dashboard", content)
         self.assertLess(content.count("<li>"), 3 * digest.MAX_ITEMS)
         self.assertTrue({f"x{i}" for i in range(60)} <= set(meta["ids"]))
+
+    def test_historical_security_and_licensing_changes_stay_quiet_after_first_digest(self):
+        days = fx.W1[-3:]
+        fx.write_raw(self.home, fx.DAY1, "p05", fx.series([
+            ("acc1", "ghas", [(days[0], 10, 0, 3), (days[1], 10, 1, 3), (days[2], 10, 1, 3)]),
+            ("__meta__", "ghas_rows", fx.meta(days)),
+        ]))
+        for day, seats_count in zip(days, (0, 2, 2)):
+            residency.save_day(self.cfg(), day, [{"account_id": "acc1", "id": "proxima:region:synthetic",
+                                                  "ghe_consumed": seats_count}])
+        m, st = model.build(self.cfg(), fx.DAY1)
+        historical = [e for e in m["events"] if e["measure"] in ("code_scanning", "ghe_consumed")]
+        self.assertEqual({e["measure"] for e in historical}, {"code_scanning", "ghe_consumed"})
+        self.assertTrue(all(e["recent"] and e["baseline"] and not e["new"] for e in historical))
+        body, meta = digest.build_digest(m, self.cfg(), st)
+        for e in historical:
+            self.assertNotIn(digest._event_when(e)[0], body["message"]["body"]["content"])
+        digest.mark_sent(meta, "s1", events=[self.send_event(meta, body)])
+        again, _ = model.build(self.cfg(), fx.DAY1)
+        self.assertFalse(again["baseline"])
+        self.assertFalse({e["id"] for e in historical} & {e["id"] for e in again["events"] if e["new"]})
 
     def test_find_send(self):
         body, meta = digest.build_digest(self.m, self.cfg(), self.st, today=fx.DAY1)

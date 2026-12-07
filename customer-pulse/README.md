@@ -49,6 +49,16 @@ the optional collection stage in [REFRESH.md](REFRESH.md) is approved.
 | Revenue Salesforce tools / Contact SOQL | Account-linked issues, Gong participants, notes, partners and child accounts. Account 360 POCs are Salesforce Contacts, including contacts without email. Current issue status is not a historical status-transition log. |
 | WorkIQ Outlook | Read-only email headers/threads over 180 days, searched per current (fresh, successfully collected) Salesforce Contact email. Only those verified contacts are stored as correspondents; other recipients are discarded. No bodies, drafts or sends. Capped/paginated results are rejected, not reported as complete. Outlook calendar is not read: the connector cannot scope calendar reads to attendees at source, so meetings come only from account-scoped Gong calls. Meetings without Gong recording are therefore not shown. |
 | Enterprise budgets | Activity collects explicit enterprise/proxima namespace and slug via `get_salesforce_account`; the subsequent budgets group uses those mappings. Missing scope, omitted results or unrecognized responses are No data, not a guessed lookup. Per-user budgets are excluded. The API supplies no currency, so raw decimal amounts are labeled with unknown currency rather than inferred USD. |
+| Regional licensing | Account 360 → Products shows daily Revenue licensing observations per verified Proxima tenant and stamp: GHE seats purchased/consumed, metered Code Security, Secret Protection and Code Quality committers, Copilot Business/Enterprise seats, and maximum committers (not purchased seats). Missing products are unknown. Counts are not added to Salesforce-account telemetry. |
+
+The digest distinguishes “first observed” (previous count unknown) from adoption
+after an observed zero. Regional licensing changes use exact counts. Salesforce
+account telemetry alerts separately on aggregate GHAS, Code Security and Secret
+Protection active committers, and Code Quality active committers and active repos.
+A one-count move can qualify on a small account: nonzero-to-nonzero changes
+must meet the configured percentage. Omitted eligible security/licensing rows
+are not marked emailed. Account 360 → Copilot shows q23 regional billing weeks
+alongside, never added to, the q07 account trend.
 | Tech stack | Separately approved reads of linked SE issues (open and closed), their comments and nonprivate account-scoped Gong calls. Dated quotes distinguish reported use from evaluation, plans, history and mentions; proofs of concept are not a source. |
 
 Account entitlement has not been established by the mere existence of a source.
@@ -78,10 +88,11 @@ model, snapshot or action-state files.
 bundled inside the canvas so standalone installation does not need a repository checkout. Defaults
 are resolved in this order: global, group, feed. Each feed declares its system,
 query/collector, maintainer, grain/key, cadence, measurement and collection SLAs,
-fallback, PII class, criticality and consumers. All existing p01-p06 and q01-q22
+fallback, PII class, criticality and consumers. All existing p01-p06 and q01-q23
 query files are checked against it; adding a query without a declaration fails
-the inventory check. Regional identity requires a source surrogate plus explicit
-stamp; legacy slug-only queries are labelled rather than treated as regional IDs.
+the inventory check. Regional usage requires a source surrogate and explicit stamp;
+licensing snapshots require a verified inventory link and the returned canonical slug
+and stamp. Legacy enterprise packets without stamp-scoped attribution are withheld.
 
 Run ledgers live privately in `CP_HOME/state/ledger/` and the Copilot data directory's
 `ledger/`. They distinguish planned-but-unexecuted, attempted, collected, failed
@@ -97,7 +108,8 @@ compiler** and cannot validate remote tables, permissions or semantics. Addition
 checks reject null keys, conflicting attribution (including packed q21 rows) and
 row counts below 50% of a prior collection of at least ten rows. Critical quality
 failures retain the previous dashboard; optional malformed feeds are withheld
-with warnings. Copilot writes its dated quality result before publishing, so a
+with warnings. For q23, invalid tenants are withheld individually; a source-wide
+row-count drop still withholds the feed. Copilot writes its dated quality result before publishing, so an
 unresolved failed Copilot build also blocks Pulse's build/send path until a
 successful quality result replaces it.
 

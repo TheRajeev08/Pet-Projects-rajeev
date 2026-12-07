@@ -31,6 +31,25 @@ test("freshness ages retained measurements independently and names mixed evidenc
     assert.match(html, /stale, failed/);
 });
 
+test("regional source rows show only weekly evidence, with partial tenant coverage", () => {
+    const pulse = { accounts: [{ id: "a", name: "Synthetic" }] };
+    const points = [{ week: "2030-01-05", tenant: "regional", aiu: 12.5 }];
+    const copilot = { accounts: [{ id: "a", aiu: [20], proxima_weekly: points, proxima_weekly_warning: "Tenant withheld" }],
+        latest_quality: { date: "2030-01-06", issues: [{ source: "q23", state: "partial", message: "Tenant withheld" }] } };
+    assert.deepEqual(evidenceRows(pulse, copilot, "q23", "a").rows[0].value,
+        { proxima_weekly: points, proxima_weekly_warning: "Tenant withheld" });
+    assert.equal(sourceStatuses(pulse, copilot, registry, [], "2030-01-06").find(s => s.id === "q23").state, "partial");
+});
+
+test("verified nonregional accounts are not licensing coverage gaps", () => {
+    const account = (id, state) => ({ id, seller: { feeds: { proxima_licensing: { state, collected_at: "2030-01-06" } } } });
+    const pulse = { accounts: [account("regional", "ok"), account("other", "not_applicable")] };
+    const status = id => sourceStatuses(pulse, null, registry, [], "2030-01-06", id).find(s => s.id === "seller.proxima_licensing");
+    assert.equal(status("other").state, "not_applicable");
+    const book = status(null);
+    assert.deepEqual([book.state, book.reporting, book.total], ["ok", 1, 1]);
+});
+
 test("unrelated skipped runs do not hide the latest planned attempt; all runs remain inspectable", () => {
     const runs = [
         { run_id: "attempt", date: "2030-01-01", started_at: "2030-01-01", feeds: { q07: { state: "failed", planned: true, attempted: true } } },

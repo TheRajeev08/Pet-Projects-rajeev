@@ -635,6 +635,7 @@ function matchCell(enterprise) {
         return `<span class="quiet">${num(candidates.length)} possible matches</span>` +
             `<span class="account-sub">${H(candidates.slice(0, 3).map(c => c.name).join("; "))}</span>`;
     }
+    if (enterprise.match.reason) return `<span class="quiet">Mapping withheld</span><span class="account-sub">${H(enterprise.match.reason)}</span>`;
     return `<span class="quiet">No name match</span><span class="account-sub">` +
         `${enterprise.match.unowned_sf_id ? "Maps to a Salesforce account you do not own" : "Not linked to a Salesforce account"}</span>`;
 }
@@ -891,7 +892,7 @@ function renderEnterprise() {
                 ? `Suggested Salesforce account: <strong>${H(enterprise.match.candidates[0].name)}</strong>. Matched on name only &mdash; verify before using it commercially.`
                 : enterprise.match.confidence === "ambiguous"
                     ? `This enterprise name matches ${num(enterprise.match.candidates.length)} Salesforce accounts (${H(enterprise.match.candidates.map(c => c.name).join("; "))}), so no link is assumed.`
-                    : enterprise.match.unowned_sf_id
+                    : enterprise.match.reason ? H(enterprise.match.reason) : enterprise.match.unowned_sf_id
                         ? `This enterprise maps to a Salesforce account outside your owned book, so it is not linked to an account view here.`
                         : `No Salesforce account name matches this enterprise, so Impact here is not linked to account figures.`) +
         `</div>` +
@@ -1084,6 +1085,11 @@ function renderAccount() {
         ? { retained: a.mau_retained, churned: a.mau_churned, added: a.mau_new } : null;
     const riskRows = profile ? profile.entries.map(entry => [H(entry.label), num(entry.value)]) : [];
     const history = [
+        `<section class="panel" data-source="q23"><h3>Proxima weekly Copilot usage</h3><p>Source 23 · Salesforce account ${H(a.id)} · weekly, not added to account totals. Usage-side USD, not invoices.`
+            + `${m.stale_sources?.["23"] ? ` Carried from ${H(m.stale_sources["23"])}.` : ""} ${H(a.proxima_weekly_warning || "")}</p>`
+            + detailTable(["Week ending", "Tenant / stamp", "Licensed", "UBB users", "AI units", "Gross USD", "Billable USD"],
+                (a.proxima_weekly || []).map(p => [H(p.week), `${H(p.slug)} / ${H(p.stamp)}`, num(p.licensed), num(p.users),
+                    label(p.aiu), label(p.gross), label(p.billable)]), "No regional observations available") + "</section>",
         chartPanel("Adoption trajectory", "Weekly active / 28-day active / assigned", [
             { name: "Weekly active", values: a.a7 }, { name: "28-day active", values: a.a28 },
             { name: "Assigned seats", values: a.h_assigned }], ["03", "06"]),

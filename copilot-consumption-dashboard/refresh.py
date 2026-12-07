@@ -20,7 +20,7 @@ import secrets
 
 from paths import ROOT, data_dir, load_config
 import recommendations
-from source_contracts import registry, ledger, quality, atomic_write_json, read_json
+from source_contracts import registry, ledger, quality, atomic_write_json, read_json, proxima_weeks
 from pulse.collect import query_attempts, _parse_ts
 
 QDIR = os.path.join(ROOT, "queries")
@@ -28,17 +28,24 @@ DATA = data_dir()
 STATE = os.path.expanduser("~/.copilot/session-state")
 ENTERPRISE_TOOLS = {"get_copilot_impact": "impact", "get_copilot_feature_settings": "settings"}
 NOT_FOUND = object()
+SCOPED_QUERIES = {"13", "14", "15", "18", "19", "20", "21"}
+
+
+def scope_verified(qid, payload):
+    return qid not in SCOPED_QUERIES or payload.get("identity_contract") == "stamp-scoped-v1"
 
 
 def queries():
     cfg = load_config()
     out = []
-    for path in sorted(glob.glob(os.path.join(QDIR, "*"))):
+    with open(os.path.join(QDIR, "_owned_dotcom.kql")) as f:
+        owned_dotcom = f.read().strip()
+    for path in sorted(glob.glob(os.path.join(QDIR, "[0-9][0-9]_*"))):
         name = os.path.basename(path)
         qid = name.split("_", 1)[0]
         with open(path) as f:
             text = f.read()
-        text = (text.replace("{{OWNER_ID}}", cfg["owner_sfdc_id"])
+        text = (text.replace("{{OWNED_DOTCOM}}", owned_dotcom).replace("{{OWNER_ID}}", cfg["owner_sfdc_id"])
                     .replace("{{OWNER_NAME}}", cfg["owner_name"])).strip()
         errors = quality.syntax_issues(text, "soql" if name.endswith(".soql") else "kql")
         if errors:
@@ -238,6 +245,8 @@ def cmd_collect(args):
             attempts[q["qid"]] = "failed"
             continue
         found[q["qid"]] = {"run_id": run["run_id"], "collected_from": timestamp, "query_file": q["name"], "result": result}
+        if q["qid"] in SCOPED_QUERIES:
+            found[q["qid"]]["identity_contract"] = "stamp-scoped-v1"
 
     missing = [q["qid"] for q in qs if q["qid"] not in found]
     out = os.path.join(DATA, "raw", day)
@@ -254,15 +263,23 @@ def cmd_collect(args):
               ("; WARNING: possible truncation at the limit" if count >= recommendations.LIMIT else ""))
     else:
         print("Salesforce recommendations not found in this session; feed remains unknown or carried forward.")
-    # A query collected earlier today is not missing; this keeps the Impact step re-runnable.
-    missing = [qid for qid in missing if (read_json(os.path.join(out, f"{qid}.json")) or {}).get("run_id") != run["run_id"]]
+    # Keep reruns incremental without admitting a packet from another contract or run.
+    def already_collected(qid):
+        payload = read_json(os.path.join(out, f"{qid}.json")) or {}
+        return payload.get("run_id") == run["run_id"] and scope_verified(qid, payload)
+    missing = [qid for qid in missing if not already_collected(qid)]
     ledger_folder = os.path.join(DATA, "ledger")
     ledger.start(run, [f for q in qs for f in ledger.for_query(q["qid"], "copilot")], ledger_folder)
     for q in qs:
-        payload = read_json(os.path.join(out, f"{q['qid']}.json")) or {}
         state = attempts.get(q["qid"], "planned") if q["qid"] in missing else "collected"
+        payload = read_json(os.path.join(out, f"{q['qid']}.json")) if state == "collected" else {}
+        if state == "collected" and q["qid"] == "23":
+            weekly, _ = proxima_weeks(payload["result"]["rows"])
+            as_of = max((p["week"] for points in weekly.values() for p in points), default=None)
+        else:
+            as_of = quality.measurement_date(payload)
         ledger.record(run, ledger.for_query(q["qid"], "copilot"), state, folder=ledger_folder,
-                      as_of=quality.measurement_date(payload), collected_at=payload.get("collected_from"),
+                      as_of=as_of, collected_at=payload.get("collected_from"),
                       rows=len(quality.dated_rows(payload)) if state == "collected" else None,
                       reason=None if state == "collected" else "No usable completed result for this run")
     atomic_write_json(os.path.join(DATA, "active_run.json"), run)
@@ -297,12 +314,16 @@ def owned_slugs(day=None):
     days = sorted(d for d in os.listdir(base)) if os.path.isdir(base) else []
     if day:
         days = [d for d in days if d <= day]
+    run = read_json(os.path.join(DATA, "active_run.json"))
     for d in reversed(days):
         path = os.path.join(base, d, "13.json")
         if not os.path.exists(path):
             continue
         with open(path) as f:
-            rows = (json.load(f).get("result") or {}).get("rows") or []
+            payload = json.load(f)
+            if not scope_verified("13", payload) or (run and run["date"] == d and payload.get("run_id") != run["run_id"]):
+                return []
+            rows = (payload.get("result") or {}).get("rows") or []
         return [r["slug"] for r in rows if r.get("slug")]
     return []
 

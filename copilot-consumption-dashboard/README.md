@@ -72,12 +72,20 @@ Queries **16** (weekly UBB forecast) and **17** (monthly whitespace model) add f
 Query **18** adds **Models used** to Customer Pulse Impact overview and enterprise detail, even
 without an Impact/ROI payload. It joins enterprise IDs from the latest owned-enterprise snapshot
 to `rev_source.enterprise_account_daily_ubb_revenue_fact` and `ubb_integration_model_dim`.
-Enterprise/stamp/integration-model slices retain source labels, latest/prior 7-day and latest
+Only verified GitHub.com identities and dotcom usage slices qualify. Slices retain source labels, latest/prior 7-day and latest
 28-day gross usage value and AI units, source cutoff and collection time. These are metered/UBB
 readings before pool deduction, not an invoice or every Copilot interaction. Users are not summed.
 Model shares include unattributed allocation; zero totals have no defined share. Portfolio totals
 only combine a common cutoff and disclose excluded enterprises, missing data and stale readings.
 Account-grain query 11 and monthly adoption `model_count` retain their existing semantics.
+
+**Regional Copilot trend (q23):** the standalone HTML account drawer, embedded
+Copilot account history, and Pulse Account 360 read the same dashboard model.
+For each mapped Proxima tenant they show the actual week ending, stamp,
+licensed users, weekly UBB users, AI units, and gross/billable usage-side USD
+(not invoices). q07 instead uses rolling seven-day account windows and the maximum
+daily user count. The windows need not align, and source overlap is unknown:
+q23 is never substituted for q07 or summed into portfolio totals.
 
 - **Forecast:** bill, low-high range (positive forecasts only), included pool, ratio, entitlement status, utilization band, insight and UBB adoption band. "Projected above included pool" is `max(0, forecast_bill - included_pool)`, not invoiced overage. User counts are labelled neutrally as licensed users and users with UBB activity.
 - **Whitespace:** direct account-id matches only, deduplicated; unmatched parent ids are excluded. All figures are **Model estimate · parent-level**, not reconciled enterprise totals. Whitespace is `max(0, potential - coalesce(assigned, 0))`; implausible estimates are withheld. GHE/GHAS estimates are available to SQL Ask only, not displayed.

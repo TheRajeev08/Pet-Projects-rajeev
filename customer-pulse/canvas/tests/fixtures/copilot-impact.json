@@ -6126,11 +6126,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-alder"
+   "slug": "synthetic-alder",
+   "stamp": "dotcom"
   },
   {
    "adoption": {
@@ -6918,11 +6920,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-alder-eu"
+   "slug": "synthetic-alder-eu",
+   "stamp": "dotcom"
   },
   {
    "adoption": {
@@ -7870,11 +7874,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-beacon"
+   "slug": "synthetic-beacon",
+   "stamp": "dotcom"
   },
   {
    "adoption": {
@@ -7925,11 +7931,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-cedar"
+   "slug": "synthetic-cedar",
+   "stamp": "dotcom"
   },
   {
    "adoption": {
@@ -7976,11 +7984,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-drift"
+   "slug": "synthetic-drift",
+   "stamp": "dotcom"
   },
   {
    "adoption": {
@@ -8567,11 +8577,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-elm"
+   "slug": "synthetic-elm",
+   "stamp": "dotcom"
   },
   {
    "adoption": {
@@ -9158,11 +9170,13 @@
     "source": "warehouse"
    },
    "model_usage": null,
+   "namespace": "enterprise",
    "plan": null,
    "region": null,
    "segment": null,
    "settings": null,
-   "slug": "synthetic-fieldstone"
+   "slug": "synthetic-fieldstone",
+   "stamp": "dotcom"
   }
  ],
  "portfolio": {

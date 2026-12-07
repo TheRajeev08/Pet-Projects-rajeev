@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,85 @@ class SourceContractsTest(unittest.TestCase):
                 _, raw, meta = builder.load_raw("2030-01-02")
             self.assertEqual(set(raw), {"07"})
             self.assertEqual(set(meta), {"07"})
+
+    def test_enterprise_evidence_requires_both_stamp_contract_and_run(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(builder, "DATA", folder), \
+                patch.object(refresh, "DATA", folder), contextlib.redirect_stderr(io.StringIO()):
+            day = "2030-01-02"
+            root = Path(folder)
+            contracts.atomic_write_json(root / "active_run.json", {"date": day, "run_id": "current"})
+            def packet(date, qid, run, scoped):
+                contracts.atomic_write_json(root / "raw" / date / f"{qid}.json", {
+                    "run_id": run, **({"identity_contract": "stamp-scoped-v1"} if scoped else {}),
+                    "result": {"rows": [{"slug": "synthetic"}]}})
+            packet(day, "13", "earlier", True)
+            packet(day, "14", "current", False)
+            packet(day, "15", "current", True)
+            packet("2030-01-01", "13", "yesterday", True)
+            packet("2030-01-01", "14", "yesterday", False)
+            _, raw, meta = builder.load_raw(day)
+            self.assertEqual(set(raw), {"15"})
+            self.assertEqual(refresh.owned_slugs(day), [])
+            self.assertEqual(builder.carry_forward(day, raw, meta), {"13": "2030-01-01"})
+            self.assertEqual(set(raw), {"13", "15"})
+
+    def test_regional_quarantine_survives_collection_audit_and_publication(self):
+        day, aid = "2030-01-06", "synthetic"
+        run = {"date": day, "run_id": "regional", "started_at": day + "T00:00:00Z"}
+        q = {**QUERY, "qid": "23", "query": "// qid:23 db:rev_source\nsynthetic_regional"}
+        good = {"id": aid, "tenant": "good", "stamp": "region-a", "slug": "tenant", "row_count": 1,
+                "points": [{"week": "2030-01-05", "users": 2, "aiu": "12.50", "gross": "0"}]}
+        conflict = {**good, "tenant": "ambiguous"}
+        event = hook(query=q["query"], result={"columns": [], "rows": [None, good, conflict, {**conflict, "id": "other"}]})
+        event["timestamp"] = day + "T01:00:00Z"
+        with tempfile.TemporaryDirectory() as folder, patch.object(builder, "DATA", folder), \
+                patch.object(refresh, "DATA", folder), patch.object(refresh, "queries", return_value=[q]), \
+                patch.object(refresh, "iter_events", return_value=[event]), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            root = Path(folder)
+            contracts.atomic_write_json(root / "active_run.json", run)
+            contracts.atomic_write_json(root / "raw/2030-01-05/23.json", {"result": {"rows": [None]}})
+            refresh.cmd_collect(argparse.Namespace(date=day, session="synthetic"))
+            for qid, rows in {"01": [{"Id": aid, "Name": aid}], "06": [], "09": [],
+                              "07": [{"id": aid, "asof": "2030-01-04", "cols": "wk,ai_units,max_daily_users",
+                                      "s": [0, 20, 1]}]}.items():
+                contracts.atomic_write_json(root / "raw" / day / f"{qid}.json", {"run_id": run["run_id"],
+                                            "collected_from": event["timestamp"], "result": {"rows": rows}})
+            out = root / "dashboard.html"
+            with patch.object(sys, "argv", ["build_dashboard.py", "--date", day, "--out", str(out)]):
+                builder.main()
+            model = json.loads((root / "model.json").read_text())
+            account, = model["accounts"]
+            self.assertEqual((account["aiu"][0], account["ubb_users"][0]), (20, 1))
+            point, = account["proxima_weekly"]
+            self.assertEqual((point["tenant"], point["week"], point["aiu"], point["users"], point["gross"], point["billable"]),
+                             ("good", "2030-01-05", 12.5, 2, 0, None))
+            self.assertIn("withheld", account["proxima_weekly_warning"])
+            self.assertIn('"tenant":"good"', out.read_text())
+            self.assertNotIn('"tenant":"ambiguous"', out.read_text())
+            self.assertEqual(model["asof"]["07"], "2030-01-04")
+            self.assertEqual(model["run_ledger"]["feeds"]["q23"]["as_of"], point["week"])
+            self.assertEqual(next(s["state"] for s in model["source_freshness"] if s["feed"] == "q23"), "partial")
+            quality = json.loads((root / "quality.json").read_text())
+            self.assertFalse(quality["blocked"])
+            self.assertEqual([(i["source"], i["state"]) for i in quality["issues"]], [("q23", "partial")])
+
+    def test_regional_source_wide_quarantine_when_all_invalid_or_row_count_collapses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            prior = Path(folder) / "raw/2030-01-01/23.json"
+            good = {"id": "a", "tenant": "key", "slug": "synthetic", "stamp": "region", "row_count": 1,
+                    "points": [{"week": "2029-12-29", "users": 2}]}
+            for rows, previous, expected in (([None], [], "No valid regional tenants"),
+                                              ([good], [{**good, "tenant": str(i)} for i in range(10)], "Large row-count drop")):
+                with self.subTest(expected=expected):
+                    contracts.atomic_write_json(prior, {"result": {"rows": previous}})
+                    raw = {"01": [{"Id": "a"}], "06": [], "07": [], "09": [], "23": rows}
+                    meta = {"23": {"rows": len(rows)}}
+                    checks = contracts.audit("2030-01-02", raw, meta, folder)
+                    self.assertFalse(checks["blocked"])
+                    self.assertIn(expected, checks["issues"][0]["message"])
+                    self.assertEqual(set(raw), {"01", "06", "07", "09"})
+                    self.assertNotIn("23", meta)
 
     def test_collector_scopes_attempts_to_run_and_records_rejections(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(refresh, "DATA", folder), \
